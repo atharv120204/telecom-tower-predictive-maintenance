@@ -1,0 +1,47 @@
+# Python environments and caches
+venv/
+__pycache__/
+unsloth_compiled_cache/
+*.pyc
+
+# Model weights: too big for GitHub, kept locally
+models/
+*.pt
+*.safetensors
+
+# Photos and datasets (web-collected or private)
+dataset/
+dataset2/
+dataset3/
+dataset4/
+gate_dataset/
+raw_v1/
+raw_v2/
+review/
+*_review/
+user_tests/
+_candidates/
+feat_cache/
+cv/
+meta/pylon_check/
+runs/
+runs2/
+runs3/
+runs_gate/
+
+# Local runtime data: accounts, deployments, corrections
+auth/
+data/
+deploy/
+corrections/
+
+# Local file backups (their contents are in the git history)
+backups/
+
+# Training and server logs
+*.log
+train_log*.txt
+
+# Not published
+static/minfy_logo.*
+design/stitch/state.json
