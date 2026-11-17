@@ -1,0 +1,6 @@
+cm_122  tower tiny in a field, too small to inspect
+cm_192  tower tiny at image edge, too small to inspect
+cm_232  tower far away at top right, too small to inspect
+cm_244  very thin mast, mostly sky, not inspectable
+cm_110  landmark/observation tower, not a typical telecom tower
+cm_001, cm_005, cm_038, cm_051, cm_173, cm_210, cm_223, cm_224  all 8 "rust" labels: both reviewers agreed but I cannot see rust in any of them (brown-looking thin masts and red-white paint schemes), so dropped

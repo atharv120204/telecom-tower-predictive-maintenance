@@ -1,0 +1,10 @@
+web_087   duplicate of web_055 (same NTSB accident photo, caption text)
+web_159   duplicate of web_020 (same farm-silo tower collapse)
+web2_008  duplicate of web_020 (same farm-silo tower collapse)
+web_091   duplicate of web_170 (same iced tower)
+web_144   duplicate of web_156/web_118 (same road collapse; channel logo)
+web2_003  near-duplicate of web_146 (same folded red/white tower)
+web2_014  near-duplicate of web_146 (same folded red/white tower)
+web_173   duplicate of web_047 (same fallen antennas on grass)
+web_182   duplicate of web_063 (same desert aerial collapse)
+web_185   aerial snow scene, tower not discernible

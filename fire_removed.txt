@@ -1,0 +1,10 @@
+web_043  charred tower aftermath under blue sky with clouds; no active fire, teaches cloud=fire
+web_039  news article screenshot with caption text and white page background
+web_111  smoke behind trees, no telecom tower visible
+web_071  distant overcast smoke plume, tower barely visible (gray-sky shortcut)
+web_086  glowing structure at night, not clearly a telecom tower on fire
+web_139  blurry purple frame, fire evidence weak
+web_149  near-duplicate of web_003 (same bridge-tower fire)
+web_180  near-duplicate of web_024 (same Bensalem PA fire)
+web_068  near-duplicate of web_101 (same smoking monopole video)
+web_150  near-duplicate of web_028 (same fire, blurrier)
