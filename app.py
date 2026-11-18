@@ -24,6 +24,7 @@ REASONS = {
     "coating_peeling": "Paint or galvanizing flaking or chipped with bare metal showing. Caused by weathering, UV and moisture; often a precursor to rust.",
     "rust_corrosion": "Orange-brown rust on steel or hardware. Caused by moisture or salt exposure, a failed coating, or rusting fasteners.",
     "fire": "Flames, smoke or fresh burn damage on the tower, antennas or equipment. Causes include electrical faults, battery or generator fires, lightning, wildfire, arson.",
+    "no_tower": "No telecom tower found in this photo, so no fault check was run. Power pylons, utility poles, cranes and other structures do not count.",
     "structural_failure": "Tower collapsed, bent, leaning or buckled. Causes include storm or tornado winds, ice loading, overload, foundation or corrosion failure.",
 }
 
@@ -66,6 +67,49 @@ for key, fname in (("base", "zeroshot_accuracy.json"), ("qwen_base", "qwen_untra
     f = BASE / fname
     if f.exists():
         REGISTRY[key]["acc"] = json.loads(f.read_text(encoding="utf-8"))["accuracy"]
+
+# ---- Tower check ("gate"): new versions that first decide whether a telecom tower is in the photo. ----
+# Rules: power pylons / utility poles count as NO tower; close-ups of tower steel parts count as tower.
+GATES = {
+    "gate_siglip": {"kind": "timm", "file": "tower_gate_siglip.pt", "hidden": True},
+    "gate_yolo": {"kind": "yolo", "file": "tower_gate_yolo.pt", "imgsz": 448, "hidden": True},
+    "gate_qwen": {"kind": "qwen_gate", "hidden": True},
+}
+
+
+def _gate_acc():
+    out = {}
+    f = BASE / "cv_gate_siglip.csv"
+    if f.exists():
+        r = list(csv.DictReader(open(f, encoding="utf-8")))
+        out["gate_siglip"] = sum(x["true"] == x["pred"] for x in r) / len(r)
+    f = MODELS_DIR / "tower_gate_yolo.json"
+    if f.exists():
+        out["gate_yolo"] = json.loads(f.read_text())["cv_accuracy"]
+    f = BASE / "qwen_gate_eval_qwen_gate_fold0_fold0.json"
+    if f.exists():
+        out["gate_qwen"] = json.loads(f.read_text())["accuracy"]
+    return out
+
+
+GATE_ACC = _gate_acc()
+GATE_NOTE = "998 photos (505 with towers, 493 without, incl. pylons); measured on photos the check never saw"
+GATED = {
+    "v5": {"family": "SigLIP", "version": "v5 · tower check + v4 (new)", "label": "SigLIP v5 (tower check)", "kind": "gated",
+           "gate": "gate_siglip", "inner": "v4", "arch": "SigLIP tower check (fine-tuned) -> SigLIP v4 fault model"},
+    "qwen_gated": {"family": "Qwen3.5-9B", "version": "Tower check + LoRA fine-tuned (new)", "label": "Qwen3.5 tower check + fine-tuned",
+                   "kind": "gated", "gate": "gate_qwen", "inner": "qwen_tuned", "arch": "Qwen tower-check LoRA -> Qwen fault LoRA (same 4-bit base)"},
+    "yolo_v4": {"family": "YOLO", "version": "v4 · tower check + v3 (new)", "label": "YOLO v4 (tower check)", "kind": "gated",
+                "gate": "gate_yolo", "inner": "v3", "arch": "YOLOv8s-cls tower check -> YOLO v3 fault model"},
+}
+for k, g in GATED.items():
+    inner = REGISTRY[g["inner"]]
+    g.update(data="Tower check: " + GATE_NOTE + ". Fault model: " + inner["data"], acc=inner.get("acc"),
+             acc_note="fault model: " + inner["acc_note"], gate_acc=GATE_ACC.get(g["gate"]), classes=inner["classes"],
+             note="Says 'No telecom tower found' when the tower check fails (power pylons count as no tower).")
+order = ["v5", "v4", "base", "qwen_gated", "qwen_tuned", "qwen_base", "yolo_v4", "v3", "v2", "v1"]
+REGISTRY = {k: (GATED.get(k) or REGISTRY[k]) for k in order}
+REGISTRY.update(GATES)
 
 QWEN_URL = "http://127.0.0.1:8766"
 QWEN_PY = BASE.parent / "qwen35-9b-q4" / "tools" / "venv-unsloth" / "Scripts" / "python.exe"
@@ -162,8 +206,30 @@ def _load(key):
         return obj
 
 
-@torch.no_grad()
+def tower_prob(gate_key, img):
+    m = REGISTRY[gate_key]
+    if m["kind"] == "qwen_gate":
+        return qwen_predict("gate", img, False)["tower_p"]
+    probs = predict_raw(gate_key, img)[0]
+    return next(x["p"] for x in probs if x["cls"] == "tower")
+
+
 def predict(key, img, want_reason=False):
+    """Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "", tower probability or None).
+    Gated versions return probs=[{"cls": "no_tower", ...}] when the tower check says there is no telecom tower."""
+    m = REGISTRY[key]
+    if m["kind"] != "gated":
+        probs, why = predict_raw(key, img, want_reason)
+        return probs, why, None
+    tp = tower_prob(m["gate"], img)
+    if tp < 0.5:
+        return [{"cls": "no_tower", "p": 1 - tp}], "", tp
+    probs, why = predict_raw(m["inner"], img, want_reason)
+    return probs, why, tp
+
+
+@torch.no_grad()
+def predict_raw(key, img, want_reason=False):
     """Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "")."""
     m = REGISTRY[key]
     if m["kind"] == "qwen":
@@ -172,7 +238,7 @@ def predict(key, img, want_reason=False):
     o = _load(key)
     with _lock:
         if m["kind"] == "yolo":
-            res = o["model"].predict(img, imgsz=640, device=0, verbose=False)[0]
+            res = o["model"].predict(img, imgsz=m.get("imgsz", 640), device=0, verbose=False)[0]
             pairs = [(res.names[i], float(p)) for i, p in enumerate(res.probs.data.cpu().tolist())]
         elif m["kind"] == "timm":
             x = torch.stack([o["pad"](img), o["pad"](ImageOps.mirror(img)), o["ctr"](img)]).cuda()
@@ -189,12 +255,12 @@ def predict(key, img, want_reason=False):
 
 
 def classify(img):  # used by predict.py: newest trained SigLIP model
-    return predict("v4", img)[0]
+    return predict("v5", img)[0]
 
 
 def model_list():
-    return [{"key": k, **{f: m.get(f) for f in ("family", "version", "label", "arch", "data", "acc", "acc_note", "classes", "note")}}
-            for k, m in REGISTRY.items()]
+    return [{"key": k, **{f: m.get(f) for f in ("family", "version", "label", "arch", "data", "acc", "acc_note", "gate_acc", "classes", "note")}}
+            for k, m in REGISTRY.items() if not m.get("hidden")]
 
 
 def evaluate(keys):
@@ -205,16 +271,24 @@ def evaluate(keys):
     imgs = {t["file"]: Image.open(TESTS / t["file"]).convert("RGB") for t in tests}
     rows = []
     for k in keys:
+        gated = REGISTRY[k]["kind"] == "gated"
+        # Versions without a tower check cannot answer "no tower", so they are scored on tower photos only.
+        mine = [t for t in tests if gated or t.get("tower", "yes") != "no"]
         per, ok, err = [], 0, None
-        for t in tests:
+        for t in mine:
             try:
                 top = predict(k, imgs[t["file"]])[0][0]
             except Exception as e:
                 err = str(e)[:120]; break
-            hit = top["cls"] == t["label"]; ok += hit
-            per.append({"file": t["file"], "true": t["label"], "pred": top["cls"], "p": top["p"], "ok": hit})
-        rows.append({"key": k, "label": REGISTRY[k]["label"], "correct": ok, "total": len(tests), "items": per, "error": err})
+            want = "no_tower" if t.get("tower", "yes") == "no" else t["label"]
+            hit = top["cls"] == want; ok += hit
+            per.append({"file": t["file"], "true": want, "pred": top["cls"], "p": top["p"], "ok": hit})
+        rows.append({"key": k, "label": REGISTRY[k]["label"], "correct": ok, "total": len(mine), "items": per, "error": err})
     return {"models": rows, "n": len(tests)}
+
+
+def visible_keys():
+    return [k for k, m in REGISTRY.items() if not m.get("hidden")]
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -265,7 +339,8 @@ border:2px dashed var(--line);border-radius:var(--radius);background:var(--panel
 .track{height:8px;background:var(--sunk);border-radius:4px;overflow:hidden}.fill{height:100%;background:var(--accent);border-radius:4px}
 .cmp{width:100%;border-collapse:collapse;font-size:13.5px}.cmp th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;padding:0 6px 6px}
 .cmp td{padding:7px 6px;border-top:1px solid var(--line);vertical-align:middle}.cmp td.p{font-variant-numeric:tabular-nums;text-align:right;width:56px}
-.tag{font-weight:600}.tag.clean{color:var(--ok)}.tag.fault{color:var(--bad)}
+.tag{font-weight:600}.tag.clean{color:var(--ok)}.tag.fault{color:var(--bad)}.tag.none{color:var(--muted)}
+.v-none{color:var(--muted)}.gate{font-size:13px;color:var(--ok);margin:0 0 4px}
 .agree{font-size:12.5px;margin-top:8px;color:var(--muted)}
 .err{color:var(--bad)}
 .empty{color:var(--muted);text-align:center;padding:30px 0;font-size:14px}
@@ -294,7 +369,7 @@ main{padding:20px 16px 48px}.card{grid-template-columns:1fr}.card img{width:100%
 </main></div>
 <script>
 const $=id=>document.getElementById(id);
-const NICE={clean:'Clean',coating_peeling:'Coating peeling',rust_corrosion:'Rust / corrosion',fire:'Fire',structural_failure:'Structural failure'};
+const NICE={no_tower:'No telecom tower found',clean:'Clean',coating_peeling:'Coating peeling',rust_corrosion:'Rust / corrosion',fire:'Fire',structural_failure:'Structural failure'};
 let MODELS=[],items=[];
 const pct=p=>Math.round(p*100)+'%';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
@@ -313,6 +388,7 @@ function cur(){return MODELS.find(m=>m.key===$('model').value)}
 function showInfo(){const m=cur();
  const acc=m.acc!=null?'<dd class="big">'+pct(m.acc)+'</dd><dd class="muted">'+esc(m.acc_note)+'</dd>':'<dd class="muted">not measured yet</dd>';
  $('minfo').innerHTML='<dt>Accuracy</dt>'+acc+'<dt>Model</dt><dd>'+esc(m.arch)+'</dd><dt>Trained on</dt><dd>'+esc(m.data)+'</dd>'
+  +(m.gate_acc!=null?'<dt>Tower check accuracy</dt><dd class="big">'+pct(m.gate_acc)+'</dd><dd class="muted">telecom tower vs no tower, on photos the check never saw</dd>':'')
   +'<dt>Classes</dt><dd>'+m.classes.map(c=>NICE[c]).join(', ')+'</dd>'+(m.note?'<dd class="note">'+esc(m.note)+'</dd>':'');
 }
 function picked(){try{localStorage.setItem('tf_model',$('model').value)}catch(e){};showInfo();rerun()}
@@ -341,16 +417,19 @@ async function run(it){const key=$('cmp').checked?'all':$('model').value;
  }catch(e){it.el.querySelector('.verdict').innerHTML='<span class="err">Could not read this image: '+esc(e.message)+'</span>'}}
 function singleHTML(r){if(r.error)return '<div class="verdict err">'+esc(r.label)+': '+esc(r.error)+'</div>';
  const top=r.probs[0],clean=top.cls==='clean';
+ if(top.cls==='no_tower')return '<div class="verdict v-none">No telecom tower found<span class="chip model">'+esc(r.label)+'</span></div>'
+  +'<div class="why">'+esc(r.reason)+'</div><div class="seen">Tower check: '+pct(r.tower_p)+' chance of a telecom tower (needs 50%).</div>';
+ const gate=r.tower_p!=null?'<div class="gate">&#10003; Telecom tower found ('+pct(r.tower_p)+')</div>':'';
  return '<div class="verdict '+(clean?'v-clean':'v-fault')+'">'+NICE[top.cls]+' '+pct(top.p)
   +(top.p<0.6?'<span class="chip warn">low confidence, check manually</span>':'')+'<span class="chip model">'+esc(r.label)+'</span></div>'
-  +(r.model_reason?'<div class="seen"><b>What the model sees:</b> '+esc(r.model_reason)+'</div>':'')
+  +gate+(r.model_reason?'<div class="seen"><b>What the model sees:</b> '+esc(r.model_reason)+'</div>':'')
   +'<div class="why">'+esc(r.reason)+'</div><div class="bars">'
   +r.probs.map(x=>'<span>'+NICE[x.cls]+'</span><div class="track"><div class="fill" style="width:'+(x.p*100).toFixed(1)+'%"></div></div><span>'+pct(x.p)+'</span>').join('')+'</div>'}
 function compareHTML(rs){const okr=rs.filter(r=>!r.error);const counts={};okr.forEach(r=>{const t=r.probs[0].cls;counts[t]=(counts[t]||0)+1});
  const best=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0]||['clean',0];
  return '<table class="cmp"><thead><tr><th>Model</th><th>Says</th><th style="text-align:right">Conf.</th></tr></thead><tbody>'
   +rs.map(r=>{if(r.error)return '<tr><td>'+esc(r.label)+'</td><td colspan="2" class="muted">'+esc(r.error)+'</td></tr>';
-  const t=r.probs[0];return '<tr><td>'+esc(r.label)+'</td><td><span class="tag '+(t.cls==='clean'?'clean':'fault')+'">'+NICE[t.cls]+'</span>'
+  const t=r.probs[0];return '<tr><td>'+esc(r.label)+'</td><td><span class="tag '+(t.cls==='clean'?'clean':(t.cls==='no_tower'?'none':'fault'))+'">'+NICE[t.cls]+'</span>'
   +(t.p<0.6?' <span class="chip warn">low</span>':'')+'</td><td class="p">'+pct(t.p)+'</td></tr>'}).join('')
   +'</tbody></table><div class="agree">'+best[1]+' of '+okr.length+' models say '+NICE[best[0]]+'.</div>'}
 $('bench').onclick=async()=>{const b=$('bench');b.disabled=true;b.textContent='Running...';$('benchout').innerHTML='';
@@ -387,12 +466,12 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         try:
             if u.path == "/api/evaluate":
-                return self._send(200, json.dumps(evaluate(list(REGISTRY))))
+                return self._send(200, json.dumps(evaluate(visible_keys())))
             if u.path not in ("/api/predict", "/predict"):
                 return self._send(404, json.dumps({"error": "not found"}))
             key = parse_qs(u.query).get("model", ["v4"])[0]
-            keys = list(REGISTRY) if key == "all" else [key]
-            if any(k not in REGISTRY for k in keys):
+            keys = visible_keys() if key == "all" else [key]
+            if any(k not in REGISTRY or REGISTRY[k].get("hidden") for k in keys):
                 return self._send(400, json.dumps({"error": "unknown model"}))
             n = int(self.headers.get("Content-Length", "0"))
             if n <= 0 or n > MAX_BYTES:
@@ -401,10 +480,10 @@ class H(BaseHTTPRequestHandler):
             results = []
             for k in keys:
                 try:
-                    probs, why = predict(k, img, want_reason=len(keys) == 1)
+                    probs, why, tp = predict(k, img, want_reason=len(keys) == 1)
                 except Exception as e:
                     results.append({"key": k, "label": REGISTRY[k]["label"], "error": str(e)[:160]}); continue
-                results.append({"key": k, "label": REGISTRY[k]["label"], "probs": probs,
+                results.append({"key": k, "label": REGISTRY[k]["label"], "probs": probs, "tower_p": tp,
                                 "reason": REASONS[probs[0]["cls"]], "model_reason": why})
             self._send(200, json.dumps({"results": results}))
         except Exception as e:
