@@ -1,24 +1,25 @@
-"""Local test page for the tower fault classifier. Binds to 127.0.0.1 only.
+"""Sandbox: telecom tower fault check with Qwen3.5-9B (tower check + fine-tuned). Binds to 127.0.0.1 only.
 Run:  venv\\Scripts\\python.exe -I app.py     then open http://127.0.0.1:8765
-
-Pick any model version from the sidebar (v1-v4, or the untrained SigLIP base), compare all of them
-side by side, or score every model on the photos in user_tests\\ (labels.csv) for a fair benchmark.
+Sign-in is required. The first visit from this computer creates the first account; manage accounts with
+manage_users.py. Put the company logo at static\\minfy_logo.svg (or .png / .jpg / .webp).
+The older multi-model page (SigLIP, YOLO, untrained versions, benchmark) is kept in meta\\app_multi_model.py.
 """
-import csv, io, json, threading, time
+import io, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-import torch
-import torch.nn.functional as F
-from PIL import Image, ImageOps
-from torchvision import transforms as T
+from PIL import Image
 
 BASE = Path(__file__).resolve().parent
-MODELS_DIR = BASE / "models"
-TESTS = BASE / "user_tests"
+sys.path.insert(0, str(BASE))  # python -I leaves the script folder off the path
+import auth
+import deploy
+import trainer
+import pipeline_page
+STATIC = BASE / "static"
 MAX_BYTES = 30 * 1024 * 1024
-CLASSES5 = ["clean", "coating_peeling", "fire", "rust_corrosion", "structural_failure"]
+LOGO_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 REASONS = {
     "clean": "No visible fault at this resolution. Fine rust or peeling may not show in distant photos.",
     "coating_peeling": "Paint or galvanizing flaking or chipped with bare metal showing. Caused by weathering, UV and moisture; often a precursor to rust.",
@@ -28,88 +29,40 @@ REASONS = {
     "structural_failure": "Tower collapsed, bent, leaning or buckled. Causes include storm or tornado winds, ice loading, overload, foundation or corrosion failure.",
 }
 
-# Model registry, grouped by family. "acc" is measured on photos that model never saw; "acc_note"
-# says which photos. Datasets differ between versions, so compare with care.
-REGISTRY = {
-    "v4": {"family": "SigLIP", "version": "v4 · fine-tuned (current)", "label": "SigLIP v4 fine-tuned", "kind": "timm",
-           "file": "tower_fault_v4.pt", "arch": "SigLIP ViT-B/16-384 (86M), fine-tuned",
-           "data": "525 photos (dataset4): drone + web + Wikimedia", "acc": 0.914,
-           "acc_note": "4-fold cross-validation on dataset4 (each photo scored by a model that never saw it)", "classes": CLASSES5},
-    "base": {"family": "SigLIP", "version": "Untrained (zero-shot)", "label": "SigLIP untrained", "kind": "zeroshot",
-             "arch": "SigLIP ViT-B/16-384, no fine-tuning",
-             "data": "None. Same starting model as v4, classifying by matching the photo to text descriptions of each class.",
-             "acc": None, "acc_note": "all 525 dataset4 photos (never trained, so all are unseen)", "classes": CLASSES5,
-             "note": "Baseline: shows what fine-tuning added."},
-    "qwen_tuned": {"family": "Qwen3.5-9B", "version": "LoRA fine-tuned", "label": "Qwen3.5 fine-tuned", "kind": "qwen", "mode": "tuned",
-                   "arch": "Qwen3.5-9B vision-language model, 4-bit, LoRA adapter (51M trained params)",
-                   "data": "525 photos (dataset4); answer = class + our one-line visual reason", "acc": None,
-                   "acc_note": "held-out quarter of dataset4 (fold 0), from a copy trained without those photos", "classes": CLASSES5,
-                   "note": "Writes its own one-line reason. About 1-3 s per photo."},
-    "qwen_base": {"family": "Qwen3.5-9B", "version": "Untrained (zero-shot)", "label": "Qwen3.5 untrained", "kind": "qwen", "mode": "untrained",
-                  "arch": "Qwen3.5-9B vision-language model, 4-bit, no fine-tuning",
-                  "data": "None. Reads the photo and answers a multiple-choice question about the 5 classes.", "acc": None,
-                  "acc_note": "all 525 dataset4 photos (never trained, so all are unseen)", "classes": CLASSES5,
-                  "note": "Baseline: shows what fine-tuning Qwen added."},
-    "v3": {"family": "YOLO", "version": "v3", "label": "YOLO v3", "kind": "yolo", "file": "tower_fault_cls_v3.pt", "arch": "YOLOv8s-cls (5M)",
-           "data": "267 photos (dataset3)", "acc": 0.910, "acc_note": "4-fold cross-validation on dataset3", "classes": CLASSES5},
-    "v2": {"family": "YOLO", "version": "v2", "label": "YOLO v2", "kind": "yolo", "file": "tower_fault_cls_v2.pt", "arch": "YOLOv8s-cls (5M)",
-           "data": "214 photos (dataset2)", "acc": 0.888, "acc_note": "4-fold cross-validation on dataset2", "classes": CLASSES5},
-    "v1": {"family": "YOLO", "version": "v1 (3 classes)", "label": "YOLO v1", "kind": "yolo", "file": "tower_fault_cls.pt", "arch": "YOLOv8s-cls (5M)",
-           "data": "119 drone close-ups only", "acc": 0.840, "acc_note": "4-fold cross-validation (drone photos only)",
-           "classes": ["clean", "coating_peeling", "rust_corrosion"], "note": "Cannot detect fire or structural failure."},
-}
-if not (BASE / "models" / "qwen_lora_v1" / "adapter_config.json").exists():
-    REGISTRY["qwen_tuned"].update(
-        version="LoRA fine-tuned (75% of photos)",
-        data="392 photos (dataset4 minus fold 0); answer = class + our one-line visual reason",
-        acc_note="the other 133 dataset4 photos (fold 0), which this exact model never saw")
-for key, fname in (("base", "zeroshot_accuracy.json"), ("qwen_base", "qwen_untrained_eval.json"), ("qwen_tuned", "qwen_lora_fold0_eval.json")):
-    f = BASE / fname
-    if f.exists():
-        REGISTRY[key]["acc"] = json.loads(f.read_text(encoding="utf-8"))["accuracy"]
 
-# ---- Tower check ("gate"): new versions that first decide whether a telecom tower is in the photo. ----
-# Rules: power pylons / utility poles count as NO tower; close-ups of tower steel parts count as tower.
-GATES = {
-    "gate_siglip": {"kind": "timm", "file": "tower_gate_siglip.pt", "hidden": True},
-    "gate_yolo": {"kind": "yolo", "file": "tower_gate_yolo.pt", "imgsz": 448, "hidden": True},
-    "gate_qwen": {"kind": "qwen_gate", "hidden": True},
-}
+def _acc(name):
+    f = BASE / name
+    return json.loads(f.read_text(encoding="utf-8"))["accuracy"] if f.exists() else None
 
 
-def _gate_acc():
-    out = {}
-    f = BASE / "cv_gate_siglip.csv"
-    if f.exists():
-        r = list(csv.DictReader(open(f, encoding="utf-8")))
-        out["gate_siglip"] = sum(x["true"] == x["pred"] for x in r) / len(r)
-    f = MODELS_DIR / "tower_gate_yolo.json"
-    if f.exists():
-        out["gate_yolo"] = json.loads(f.read_text())["cv_accuracy"]
-    f = BASE / "qwen_gate_eval_qwen_gate_fold0_fold0.json"
-    if f.exists():
-        out["gate_qwen"] = json.loads(f.read_text())["accuracy"]
-    return out
+# Both measured on photos the scoring model never saw (fold 0 held out).
+MODEL = {"name": "Qwen3.5-9B, tower check + fine-tuned",
+         "fault_acc": _acc("qwen_lora_fold0_eval.json"),
+         "gate_acc": _acc("qwen_gate_eval_qwen_gate_fold0_fold0.json")}
+
+def _csv_counts(rel):
+    import csv
+    from collections import Counter
+    f = BASE / rel
+    return dict(Counter(r["label"] for r in csv.DictReader(open(f, encoding="utf-8-sig")))) if f.exists() else {}
 
 
-GATE_ACC = _gate_acc()
-GATE_NOTE = "998 photos (505 with towers, 493 without, incl. pylons); measured on photos the check never saw"
-GATED = {
-    "v5": {"family": "SigLIP", "version": "v5 · tower check + v4 (new)", "label": "SigLIP v5 (tower check)", "kind": "gated",
-           "gate": "gate_siglip", "inner": "v4", "arch": "SigLIP tower check (fine-tuned) -> SigLIP v4 fault model"},
-    "qwen_gated": {"family": "Qwen3.5-9B", "version": "Tower check + LoRA fine-tuned (new)", "label": "Qwen3.5 tower check + fine-tuned",
-                   "kind": "gated", "gate": "gate_qwen", "inner": "qwen_tuned", "arch": "Qwen tower-check LoRA -> Qwen fault LoRA (same 4-bit base)"},
-    "yolo_v4": {"family": "YOLO", "version": "v4 · tower check + v3 (new)", "label": "YOLO v4 (tower check)", "kind": "gated",
-                "gate": "gate_yolo", "inner": "v3", "arch": "YOLOv8s-cls tower check -> YOLO v3 fault model"},
-}
-for k, g in GATED.items():
-    inner = REGISTRY[g["inner"]]
-    g.update(data="Tower check: " + GATE_NOTE + ". Fault model: " + inner["data"], acc=inner.get("acc"),
-             acc_note="fault model: " + inner["acc_note"], gate_acc=GATE_ACC.get(g["gate"]), classes=inner["classes"],
-             note="Says 'No telecom tower found' when the tower check fails (power pylons count as no tower).")
-order = ["v5", "v4", "base", "qwen_gated", "qwen_tuned", "qwen_base", "yolo_v4", "v3", "v2", "v1"]
-REGISTRY = {k: (GATED.get(k) or REGISTRY[k]) for k in order}
-REGISTRY.update(GATES)
+FAULT_DATA = _csv_counts("dataset4/dataset_index.csv")   # photos per class behind qwen_lora_v1
+GATE_DATA = _csv_counts("gate_dataset/dataset_index.csv")  # tower / no_tower photos behind the tower check
+
+
+def model_info():
+    """What the page shows about the model in use. v1's fault score is the fold-0 held-out estimate;
+    a version trained on the Pipeline page shows its score on the fixed check photos."""
+    act = trainer.active_name()
+    m = dict(MODEL, version=act, version_label=("v" + act.rsplit("_v", 1)[1]) if act and "_v" in act else act,
+             fault_note="5 classes, unseen photos", training=trainer.running())
+    if act and act != "qwen_lora_v1":
+        ev = ((trainer._read(trainer.MODELS / act / "eval.json") or {}).get("check")) or {}
+        m["fault_acc"] = ev["new"] / ev["n"] if ev.get("n") else None
+        m["fault_note"] = f"5 classes, {ev.get('n', 0)} check photos"
+    return m
+
 
 QWEN_URL = "http://127.0.0.1:8766"
 QWEN_PY = BASE.parent / "qwen35-9b-q4" / "tools" / "venv-unsloth" / "Scripts" / "python.exe"
@@ -117,31 +70,74 @@ _qwen_proc = None
 _qwen_lock = threading.Lock()
 
 
+def qwen_ready():
+    import urllib.request
+    try:
+        urllib.request.urlopen(QWEN_URL + "/health", timeout=1)
+        return True
+    except Exception:
+        return False
+
+
 def ensure_qwen():
     """Start the Qwen worker (separate Unsloth venv) if it is not already running."""
     global _qwen_proc
-    import subprocess, urllib.request
+    import subprocess
     with _qwen_lock:
-        try:
-            urllib.request.urlopen(QWEN_URL + "/health", timeout=2); return
-        except Exception:
-            pass
+        if qwen_ready():
+            return
         if _qwen_proc is None or _qwen_proc.poll() is not None:
             log = open(BASE / "qwen_worker.log", "w", encoding="utf-8")
             _qwen_proc = subprocess.Popen([str(QWEN_PY), "-I", str(BASE / "qwen_worker.py")], cwd=str(BASE),
                                           stdout=log, stderr=subprocess.STDOUT)
         for _ in range(240):
-            try:
-                urllib.request.urlopen(QWEN_URL + "/health", timeout=2); return
-            except Exception:
-                if _qwen_proc.poll() is not None:
-                    raise RuntimeError("Qwen worker failed to start; see qwen_worker.log")
-                time.sleep(1)
+            if qwen_ready():
+                return
+            if _qwen_proc.poll() is not None:
+                raise RuntimeError("Qwen worker failed to start; see qwen_worker.log")
+            time.sleep(1)
         raise RuntimeError("Qwen worker did not start in 4 minutes")
+
+
+def stop_qwen():
+    """Stop the model worker (frees the GPU for training, or to load another version)."""
+    global _qwen_proc
+    import subprocess
+    with _qwen_lock:
+        if _qwen_proc is not None and _qwen_proc.poll() is None:
+            _qwen_proc.terminate()
+            try:
+                _qwen_proc.wait(30)
+            except subprocess.TimeoutExpired:
+                _qwen_proc.kill(); _qwen_proc.wait(10)
+        _qwen_proc = None
+        if qwen_ready():  # a worker this server did not start (e.g. left over): stop it by its port
+            out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True, text=True).stdout
+            for ln in out.splitlines():
+                f = ln.split()
+                if len(f) >= 5 and f[1] == "127.0.0.1:8766" and f[3] == "LISTENING":
+                    subprocess.run(["taskkill", "/PID", f[4], "/F"], capture_output=True)
+        for _ in range(30):
+            if not qwen_ready():
+                break
+            time.sleep(1)
+        time.sleep(2)  # let the GPU memory be released
+
+
+def start_qwen_bg():
+    def go():
+        try:
+            ensure_qwen()
+        except Exception as e:
+            print("Qwen worker problem:", e, flush=True)
+    threading.Thread(target=go, daemon=True).start()
 
 
 def qwen_predict(mode, img, want_reason):
     import urllib.request, urllib.error
+    if trainer.running():
+        raise RuntimeError("A new model version is training, so photos can't be checked right now. "
+                           "Follow its progress on the Pipeline page.")
     ensure_qwen()
     buf = io.BytesIO(); img.save(buf, "JPEG", quality=92)
     req = urllib.request.Request(f"{QWEN_URL}/predict?mode={mode}&reason={int(want_reason)}", data=buf.getvalue(), method="POST")
@@ -154,173 +150,154 @@ def qwen_predict(mode, img, want_reason):
     return d
 
 
-PROMPTS = {
-    "clean": ["a photo of an intact, undamaged telecom tower", "a photo of a cell tower in good condition",
-              "a close-up photo of clean galvanized steel tower members"],
-    "coating_peeling": ["a close-up photo of peeling, flaking paint on steel", "a photo of chipped paint exposing bare grey metal on a tower"],
-    "fire": ["a photo of a telecom tower on fire with flames and smoke", "a photo of a burnt, charred cell tower after a fire"],
-    "rust_corrosion": ["a close-up photo of rusty, corroded steel", "a photo of a rusted tower with orange-brown corrosion"],
-    "structural_failure": ["a photo of a collapsed telecom tower", "a photo of a bent, buckled or fallen lattice tower",
-                           "a photo of a destroyed, broken tower"],
-}
-
-_lock = threading.Lock()
-_loaded = {}
-
-
-def _pad_square(im):
-    w, h = im.size; s = max(w, h)
-    out = Image.new("RGB", (s, s), (124, 116, 104)); out.paste(im, ((s - w) // 2, (s - h) // 2)); return out
-
-
-def _load(key):
-    with _lock:
-        if key in _loaded:
-            return _loaded[key]
-        m = REGISTRY[key]
-        t0 = time.time()
-        if m["kind"] == "yolo":
-            from ultralytics import YOLO
-            obj = {"model": YOLO(str(MODELS_DIR / m["file"]))}
-        elif m["kind"] == "timm":
-            import timm
-            ck = torch.load(MODELS_DIR / m["file"], map_location="cpu")
-            net = timm.create_model(ck["backbone"], pretrained=False, num_classes=len(ck["classes"]))
-            net.load_state_dict(ck["state_dict"]); net = net.cuda().eval()
-            norm = T.Normalize(ck["mean"], ck["std"]); size = ck["size"]
-            obj = {"model": net, "classes": ck["classes"],
-                   "pad": T.Compose([T.Lambda(_pad_square), T.Resize((size, size), interpolation=T.InterpolationMode.BICUBIC), T.ToTensor(), norm]),
-                   "ctr": T.Compose([T.Resize(size, interpolation=T.InterpolationMode.BICUBIC), T.CenterCrop(size), T.ToTensor(), norm])}
-        else:
-            import open_clip
-            net, _, pre = open_clip.create_model_and_transforms("ViT-B-16-SigLIP-384", pretrained="webli")
-            net = net.cuda().eval(); tok = open_clip.get_tokenizer("ViT-B-16-SigLIP-384")
-            with torch.no_grad():
-                txt = []
-                for c in CLASSES5:
-                    e = F.normalize(net.encode_text(tok(PROMPTS[c]).cuda()).float(), dim=-1).mean(0)
-                    txt.append(F.normalize(e, dim=-1))
-            obj = {"model": net, "pre": pre, "text": torch.stack(txt)}
-        print(f"loaded {key} in {time.time() - t0:.1f}s", flush=True)
-        _loaded[key] = obj
-        return obj
-
-
-def tower_prob(gate_key, img):
-    m = REGISTRY[gate_key]
-    if m["kind"] == "qwen_gate":
-        return qwen_predict("gate", img, False)["tower_p"]
-    probs = predict_raw(gate_key, img)[0]
-    return next(x["p"] for x in probs if x["cls"] == "tower")
-
-
-def predict(key, img, want_reason=False):
-    """Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "", tower probability or None).
-    Gated versions return probs=[{"cls": "no_tower", ...}] when the tower check says there is no telecom tower."""
-    m = REGISTRY[key]
-    if m["kind"] != "gated":
-        probs, why = predict_raw(key, img, want_reason)
-        return probs, why, None
-    tp = tower_prob(m["gate"], img)
+def predict(img, want_reason=False):
+    """Tower check first, then the fault model.
+    Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "", tower probability).
+    probs is [{"cls": "no_tower", ...}] when the tower check says there is no telecom tower."""
+    tp = qwen_predict("gate", img, False)["tower_p"]
     if tp < 0.5:
         return [{"cls": "no_tower", "p": 1 - tp}], "", tp
-    probs, why = predict_raw(m["inner"], img, want_reason)
-    return probs, why, tp
+    d = qwen_predict("tuned", img, want_reason)
+    return d["probs"], d.get("reason", ""), tp
 
 
-@torch.no_grad()
-def predict_raw(key, img, want_reason=False):
-    """Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "")."""
-    m = REGISTRY[key]
-    if m["kind"] == "qwen":
-        d = qwen_predict(m["mode"], img, want_reason)
-        return d["probs"], d.get("reason", "")
-    o = _load(key)
-    with _lock:
-        if m["kind"] == "yolo":
-            res = o["model"].predict(img, imgsz=m.get("imgsz", 640), device=0, verbose=False)[0]
-            pairs = [(res.names[i], float(p)) for i, p in enumerate(res.probs.data.cpu().tolist())]
-        elif m["kind"] == "timm":
-            x = torch.stack([o["pad"](img), o["pad"](ImageOps.mirror(img)), o["ctr"](img)]).cuda()
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                p = F.softmax(o["model"](x).float(), -1).mean(0).cpu().tolist()
-            pairs = list(zip(o["classes"], p))
-        else:
-            x = torch.stack([o["pre"](img), o["pre"](_pad_square(img))]).cuda()
-            f = F.normalize(o["model"].encode_image(x).float(), dim=-1)
-            logits = f @ o["text"].T * o["model"].logit_scale.exp().float()
-            p = F.softmax(logits, -1).mean(0).cpu().tolist()
-            pairs = list(zip(CLASSES5, p))
-    return sorted(({"cls": c, "p": float(v)} for c, v in pairs), key=lambda d: -d["p"]), ""
+def classify(img):  # used by predict.py
+    return predict(img)[0]
 
 
-def classify(img):  # used by predict.py: newest trained SigLIP model
-    return predict("v5", img)[0]
-
-
-def model_list():
-    return [{"key": k, **{f: m.get(f) for f in ("family", "version", "label", "arch", "data", "acc", "acc_note", "gate_acc", "classes", "note")}}
-            for k, m in REGISTRY.items() if not m.get("hidden")]
-
-
-def evaluate(keys):
-    """Score models on user_tests/labels.csv: photos none of the models were trained on."""
-    if not (TESTS / "labels.csv").exists():
-        return {"error": "user_tests\\labels.csv not found"}
-    tests = list(csv.DictReader(open(TESTS / "labels.csv", encoding="utf-8-sig")))
-    imgs = {t["file"]: Image.open(TESTS / t["file"]).convert("RGB") for t in tests}
-    rows = []
-    for k in keys:
-        gated = REGISTRY[k]["kind"] == "gated"
-        # Versions without a tower check cannot answer "no tower", so they are scored on tower photos only.
-        mine = [t for t in tests if gated or t.get("tower", "yes") != "no"]
-        per, ok, err = [], 0, None
-        for t in mine:
+def list_dir(path):
+    """Folder browser for the Deploy wizard: sub-folders of path (or drives and common places when empty)."""
+    if not path:
+        home = Path.home()
+        places = [("Desktop", home / "Desktop"), ("Documents", home / "Documents"), ("Pictures", home / "Pictures"),
+                  ("Downloads", home / "Downloads"), ("OneDrive", home / "OneDrive")]
+        return {"path": "", "parent": None, "images": 0,
+                "dirs": [{"name": n, "path": str(p), "place": True} for n, p in places if p.is_dir()]
+                        + [{"name": d.rstrip("\\"), "path": d, "drive": True} for d in os.listdrives()]}
+    p = Path(path)
+    if not p.is_absolute() or not p.is_dir():
+        raise ValueError("Folder not found: " + path)
+    dirs, images = [], 0
+    try:
+        for c in sorted(p.iterdir(), key=lambda x: x.name.lower()):
+            if c.name.startswith((".", "$")) or c.name in ("System Volume Information",):
+                continue
             try:
-                top = predict(k, imgs[t["file"]])[0][0]
-            except Exception as e:
-                err = str(e)[:120]; break
-            want = "no_tower" if t.get("tower", "yes") == "no" else t["label"]
-            hit = top["cls"] == want; ok += hit
-            per.append({"file": t["file"], "true": want, "pred": top["cls"], "p": top["p"], "ok": hit})
-        rows.append({"key": k, "label": REGISTRY[k]["label"], "correct": ok, "total": len(mine), "items": per, "error": err})
-    return {"models": rows, "n": len(tests)}
+                if c.is_dir():
+                    dirs.append({"name": c.name, "path": str(c)})
+                elif c.suffix.lower() in deploy.IMG_EXT:
+                    images += 1
+            except OSError:
+                pass
+            if len(dirs) >= 1000:
+                break
+    except PermissionError:
+        raise ValueError("No permission to open " + path)
+    parent = str(p.parent) if p.parent != p else ""
+    return {"path": str(p), "parent": parent, "dirs": dirs, "images": images}
 
 
-def visible_keys():
-    return [k for k, m in REGISTRY.items() if not m.get("hidden")]
+def logo_file():
+    return next((STATIC / ("minfy_logo" + e) for e in LOGO_TYPES if (STATIC / ("minfy_logo" + e)).exists()), None)
 
 
-PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tower Fault Check</title>
-<style>
+BASE_CSS = r"""
 :root{--bg:#f4f5f7;--panel:#fff;--sunk:#eef0f3;--text:#15171c;--muted:#5d6572;--line:#dde1e7;--accent:#2457e6;--accent-soft:#e7edff;
---ok:#0f7a4a;--bad:#b42318;--warn:#a15c07;--warn-soft:#fdf1df;--radius:12px}
+--ok:#0f7a4a;--bad:#b42318;--warn:#a15c07;--warn-soft:#fdf1df;--bad-soft:#fdecea;--ok-soft:#e3f4ea;--radius:12px}
 @media (prefers-color-scheme:dark){:root{--bg:#0e1014;--panel:#161a21;--sunk:#1d222b;--text:#e8ebf0;--muted:#98a1b0;--line:#2a303b;
---accent:#7aa2ff;--accent-soft:#1d2945;--ok:#5ad19a;--bad:#ff8a7e;--warn:#f0a35a;--warn-soft:#33240f}}
-*{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--text);font:15px/1.45 system-ui,"Segoe UI",sans-serif}
-code{font-size:12.5px}
-.app{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:100vh}
-aside{background:var(--panel);border-right:1px solid var(--line);padding:22px 18px;position:sticky;top:0;height:100vh;overflow:auto}
-main{padding:26px 28px 60px;max-width:980px;width:100%}
-h1{font-size:20px;margin:0 0 2px}.sub{color:var(--muted);margin:0 0 20px;font-size:14px}
-.lbl{display:block;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin:0 0 6px}
-select{width:100%;font:inherit;color:var(--text);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
-select:focus-visible,button:focus-visible,.drop:focus-within{outline:2px solid var(--accent);outline-offset:2px}
-.minfo{margin:12px 0 18px;padding:12px;border-radius:10px;background:var(--sunk);font-size:13px}
-.minfo dt{color:var(--muted);font-size:12px;margin-top:8px}.minfo dt:first-child{margin-top:0}.minfo dd{margin:1px 0 0}
-.minfo .note{margin-top:10px;color:var(--warn)}
-.big{font-size:22px;font-weight:650}
-.toggle{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;margin-bottom:22px}
-.toggle input{width:16px;height:16px;accent-color:var(--accent)}
-hr{border:0;border-top:1px solid var(--line);margin:4px 0 18px}
-button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--sunk);color:var(--text);padding:8px 12px}
-button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+--accent:#7aa2ff;--accent-soft:#1d2945;--ok:#5ad19a;--bad:#ff8a7e;--warn:#f0a35a;--warn-soft:#33240f;--bad-soft:#3a1a17;--ok-soft:#12301f}}
+*{box-sizing:border-box}[hidden]{display:none!important}html,body{margin:0}body{background:var(--bg);color:var(--text);font:15px/1.45 system-ui,"Segoe UI",sans-serif}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--sunk);color:var(--text);padding:8px 14px}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 @media (prefers-color-scheme:dark){button.primary{color:#0e1014}}
 button:disabled{opacity:.6;cursor:progress}
-.bench{margin-top:10px;font-size:13px}.bench table{width:100%;border-collapse:collapse}
-.bench td{padding:5px 2px;border-bottom:1px solid var(--line)}.bench td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.muted{color:var(--muted)}
+button:focus-visible,input:focus-visible,.drop:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.brand{display:flex;align-items:center;min-width:0}.brand img{height:28px;width:auto;display:block}
+@media (prefers-color-scheme:dark){.brand img{background:#fff;padding:5px 9px;border-radius:7px;box-sizing:content-box}}
+.wordmark{font-weight:700;font-size:16px;letter-spacing:.01em;white-space:nowrap}
+.muted{color:var(--muted)}.err{color:var(--bad)}
+"""
+LOGO_HTML = ('<span class="brand"><img src="/logo" alt="Minfy Technologies" '
+             'onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="wordmark" hidden>Minfy Technologies</span></span>')
+
+LOGIN_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tower Fault Detection · Sign in</title><style>""" + BASE_CSS + r"""
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 16px}
+.wrap{width:100%;max-width:1000px;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,380px);gap:56px;align-items:center}
+.intro .brand{margin-bottom:28px}
+.kicker{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--accent);margin:0 0 8px}
+.intro h1{font-size:34px;line-height:1.15;margin:0 0 12px;letter-spacing:-.01em}
+.lead{font-size:16px;color:var(--muted);margin:0 0 26px;max-width:58ch}
+.steps{list-style:none;padding:0;margin:0 0 26px;display:grid;gap:16px}
+.steps li{display:grid;grid-template-columns:32px minmax(0,1fr);gap:12px;align-items:start}
+.steps .n{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent);font-weight:700;font-size:14px}
+.steps b{display:block;font-size:15px;margin:4px 0 1px}.steps span{color:var(--muted);font-size:14px}
+.facts{display:flex;flex-wrap:wrap;gap:10px 28px;padding-top:20px;border-top:1px solid var(--line)}
+.facts div{font-size:13px;color:var(--muted)}.facts b{display:block;font-size:20px;color:var(--text)}
+.box{width:100%;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:28px 26px 24px}
+.box h2{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);margin:0 0 22px;font-size:14px}
+label{display:block;font-size:13px;font-weight:600;margin:0 0 6px}
+input{width:100%;font:inherit;color:var(--text);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0 0 14px}
+button.primary{width:100%;padding:11px;margin-top:4px}
+#msg{min-height:20px;font-size:13.5px;margin:10px 0 0}
+@media (max-width:860px){body{align-items:flex-start}.wrap{grid-template-columns:1fr;gap:28px}.intro h1{font-size:27px}.box{max-width:440px}}
+</style></head><body><div class="wrap">
+<section class="intro">
+ """ + LOGO_HTML + r"""
+ <p class="kicker">AI inspection for telecom towers</p>
+ <h1>Telecom Tower Fault Detection</h1>
+ <p class="lead">Upload photos of a telecom tower and the model checks it for damage in seconds, then tells you in plain words what it found
+ and why, so inspection teams can see which sites need attention first.</p>
+ <ol class="steps">
+  <li><span class="n">1</span><div><b>Tower check</b><span>Confirms there is a telecom tower in the photo. Power pylons, utility poles and other structures are turned away.</span></div></li>
+  <li><span class="n">2</span><div><b>Fault detection</b><span>Classifies the tower as clean or as showing rust and corrosion, peeling coating, fire damage or structural failure.</span></div></li>
+  <li><span class="n">3</span><div><b>Explanation</b><span>Describes what it sees in the photo, with a confidence score, and flags unsure results for a manual look.</span></div></li>
+ </ol>
+ <div class="facts"><div><b>__GATE__</b>tower check accuracy</div><div><b>__FAULT__</b>fault accuracy</div><div><b>Qwen3.5-9B</b>fine-tuned vision model</div></div>
+</section>
+<form class="box" id="f" novalidate>
+ <h2 id="ttl">Sign in</h2><p class="sub" id="sub">Sign in to dive into the solution and test it on your own images.</p>
+ <label for="u">Username</label><input id="u" name="username" autocomplete="username" required maxlength="40">
+ <label for="p">Password</label><input id="p" name="password" type="password" autocomplete="current-password" required>
+ <div id="setupx" hidden><label for="p2">Repeat password</label><input id="p2" type="password" autocomplete="new-password"></div>
+ <button class="primary" id="go" type="submit">Sign in</button>
+ <p id="msg" role="alert"></p>
+</form></div>
+<script>
+const $=id=>document.getElementById(id);let setup=false;
+fetch('/api/auth-state').then(r=>r.json()).then(s=>{
+ if(s.setup){setup=true;$('ttl').textContent='Create the first account';$('sub').textContent='No accounts exist yet. Choose a username and a password of 8 or more characters.';
+  $('setupx').hidden=false;$('p').autocomplete='new-password';$('go').textContent='Create account and sign in'}
+ else if(s.blocked){$('msg').textContent='No accounts exist yet. Create one on the server computer first.'}
+ $('u').focus()});
+$('f').onsubmit=async e=>{e.preventDefault();const u=$('u').value.trim(),p=$('p').value;$('msg').textContent='';
+ if(!u||!p){$('msg').textContent='Enter a username and password.';return}
+ if(setup&&p!==$('p2').value){$('msg').textContent='The passwords do not match.';return}
+ $('go').disabled=true;
+ try{const r=await fetch(setup?'/api/setup':'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});
+  const d=await r.json();if(!r.ok)throw new Error(d.error||'Sign-in failed');location.replace('/')}
+ catch(err){$('msg').textContent=err.message;$('go').disabled=false;$('p').select()}};
+</script></body></html>"""
+_pct = lambda v: f"{round(v * 100)}%" if v is not None else "n/a"
+LOGIN_PAGE = LOGIN_PAGE.replace("__GATE__", _pct(MODEL["gate_acc"])).replace("__FAULT__", _pct(MODEL["fault_acc"]))
+
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sandbox · Tower Fault Detection</title><style>""" + BASE_CSS + r"""
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;padding:12px 28px;background:var(--panel);border-bottom:1px solid var(--line)}
+.top .sep{width:1px;height:26px;background:var(--line)}
+.top .prod{font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sandbox{margin:30px 0 12px;padding-top:24px;border-top:1px solid var(--line)}
+.sandbox h1{font-size:24px;margin:0 0 2px}.sandbox p{margin:0;color:var(--muted);font-size:14.5px}
+.top .spacer{flex:1}
+.who{font-size:13.5px;color:var(--muted);white-space:nowrap}
+.status{font-size:12.5px;padding:3px 10px;border-radius:99px;background:var(--sunk);color:var(--muted);white-space:nowrap}
+.status.ready{color:var(--ok)}.status.ready::before{content:"\25CF  "}
+main{padding:28px 28px 60px;max-width:980px;margin:0 auto}
+h2{font-size:22px;margin:0 0 4px}.sub{color:var(--muted);margin:0 0 18px;font-size:14.5px;max-width:70ch}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:0}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.stat .lbl{display:block;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--muted);margin-bottom:3px}
+.stat b{font-size:18px}.stat small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
 .drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;
 border:2px dashed var(--line);border-radius:var(--radius);background:var(--panel);padding:34px 16px;cursor:pointer;transition:border-color .15s,background .15s}
 .drop:hover,.drop.over{border-color:var(--accent);background:var(--accent-soft)}
@@ -330,71 +307,159 @@ border:2px dashed var(--line);border-radius:var(--radius);background:var(--panel
 .card{display:grid;grid-template-columns:200px minmax(0,1fr);gap:18px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin-top:12px}
 .card img{width:200px;height:160px;object-fit:cover;border-radius:8px;background:var(--sunk)}
 .name{color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.verdict{font-size:20px;font-weight:650;margin:2px 0 4px}.v-clean{color:var(--ok)}.v-fault{color:var(--bad)}
+.verdict{font-size:20px;font-weight:650;margin:2px 0 4px}.v-clean{color:var(--ok)}.v-fault{color:var(--bad)}.v-none{color:var(--muted)}
 .chip{display:inline-block;font-size:12px;font-weight:500;padding:2px 8px;border-radius:99px;margin-left:8px;vertical-align:3px}
-.chip.warn{color:var(--warn);background:var(--warn-soft)}.chip.model{color:var(--muted);background:var(--sunk)}
+.chip.warn{color:var(--warn);background:var(--warn-soft)}
+.gate{font-size:13px;color:var(--ok);margin:0 0 4px}
 .why{color:var(--muted);font-size:14px;margin:2px 0 10px}
 .seen{font-size:14px;margin:4px 0 6px;padding:8px 10px;border-radius:8px;background:var(--accent-soft)}
 .bars{display:grid;grid-template-columns:130px minmax(0,1fr) 42px;gap:4px 10px;align-items:center;font-size:12.5px;color:var(--muted)}
 .track{height:8px;background:var(--sunk);border-radius:4px;overflow:hidden}.fill{height:100%;background:var(--accent);border-radius:4px}
-.cmp{width:100%;border-collapse:collapse;font-size:13.5px}.cmp th{text-align:left;font-weight:600;color:var(--muted);font-size:12px;padding:0 6px 6px}
-.cmp td{padding:7px 6px;border-top:1px solid var(--line);vertical-align:middle}.cmp td.p{font-variant-numeric:tabular-nums;text-align:right;width:56px}
-.tag{font-weight:600}.tag.clean{color:var(--ok)}.tag.fault{color:var(--bad)}.tag.none{color:var(--muted)}
-.v-none{color:var(--muted)}.gate{font-size:13px;color:var(--ok);margin:0 0 4px}
-.agree{font-size:12.5px;margin-top:8px;color:var(--muted)}
-.err{color:var(--bad)}
 .empty{color:var(--muted);text-align:center;padding:30px 0;font-size:14px}
-@media (max-width:820px){.app{grid-template-columns:1fr}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}
-main{padding:20px 16px 48px}.card{grid-template-columns:1fr}.card img{width:100%;height:220px}}
-</style></head><body><div class="app">
-<aside>
- <h1>Tower fault check</h1><p class="sub">Runs on this computer. Nothing is uploaded.</p>
- <label class="lbl" for="family">Model</label>
- <select id="family"></select>
- <label class="lbl" for="model" style="margin-top:12px">Version</label>
- <select id="model"></select>
- <dl class="minfo" id="minfo"></dl>
- <label class="toggle"><input type="checkbox" id="cmp"> Compare all models side by side</label>
- <hr>
- <span class="lbl">Fair benchmark</span>
- <p class="muted" style="font-size:13px;margin:0 0 10px">Scores every model on the photos in <code>user_tests\</code>, which no model was trained on.</p>
- <button class="primary" id="bench">Run benchmark</button>
- <div class="bench" id="benchout"></div>
-</aside>
+a.btn{font:inherit;text-decoration:none;border-radius:8px;border:1px solid var(--line);background:var(--sunk);color:var(--text);padding:8px 14px;white-space:nowrap}
+a.btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shot{padding:0;border:0;background:none;border-radius:8px;cursor:zoom-in;display:block;position:relative;line-height:0}
+.shot::after{content:"View";position:absolute;right:8px;bottom:8px;font:600 11.5px/1 system-ui,"Segoe UI",sans-serif;padding:5px 8px;border-radius:6px;
+background:rgba(0,0,0,.6);color:#fff;opacity:0;transition:opacity .15s}
+.shot:hover::after,.shot:focus-visible::after{opacity:1}
+dialog.lb{border:0;padding:0;background:transparent;max-width:100vw;max-height:100vh;width:100vw;height:100vh;color:#fff}
+dialog.lb::backdrop{background:rgba(6,8,12,.96)}
+dialog.lb[open]{display:flex;flex-direction:column}
+.lb-top{display:flex;align-items:center;gap:12px;padding:12px 16px}
+.lb-top .t{flex:1;min-width:0}.lb-top .t b{display:block;font-size:16px}.lb-top .t span{display:block;font-size:13px;color:#c9ced8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb button{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff}
+.lb-main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 12px 16px}
+.lb-main img{max-width:calc(100vw - 140px);max-height:calc(100vh - 90px);object-fit:contain;border-radius:6px;background:#000}
+.lb-nav{font-size:22px;line-height:1;padding:10px 14px;flex:none}
+@media (max-width:640px){.lb-main img{max-width:calc(100vw - 24px)}.lb-nav{position:fixed;bottom:16px}.lb-nav.prev{left:16px}.lb-nav.next{right:16px}}
+.deps{margin:28px 0 0}
+.sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 4px}.sec-head h2{margin:0;font-size:20px}
+.dep-empty{display:flex;align-items:center;justify-content:space-between;gap:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 18px;margin-top:8px}
+.dep-empty b{display:block}.dep-empty span{color:var(--muted);font-size:14px}
+.dep{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-top:10px}
+.dep-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.dep-top b{font-size:16px}
+.pill{font-size:12px;font-weight:600;padding:2px 9px;border-radius:99px;background:var(--sunk);color:var(--muted)}
+.pill.on{color:var(--ok);background:var(--ok-soft)}.pill.run{color:var(--accent);background:var(--accent-soft)}
+.dep-meta{color:var(--muted);font-size:13px;margin:6px 0 8px;display:grid;gap:2px}.dep-meta code{word-break:break-all}
+.sevs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.sev{font-size:12.5px;font-weight:600;padding:3px 9px;border-radius:7px;background:var(--sunk);color:var(--muted)}
+.sev.urgent{color:var(--bad);background:var(--bad-soft)}.sev.attention{color:var(--warn);background:var(--warn-soft)}
+.sev.good{color:var(--ok);background:var(--ok-soft)}.sev.review{color:var(--accent);background:var(--accent-soft)}
+.dep-act{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.dep-act button{padding:6px 12px;font-size:13.5px}
+button.danger{color:var(--bad)}
+.pill.done{color:var(--accent);background:var(--accent-soft)}
+.spin{display:inline-block;width:12px;height:12px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
+animation:spin .8s linear infinite;vertical-align:-2px;margin-right:7px;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+.prog{height:6px;background:var(--sunk);border-radius:3px;overflow:hidden;margin:8px 0 8px}
+.prog i{display:block;height:100%;background:var(--accent);border-radius:3px;transition:width .5s}
+.prog.ind i{width:35%;animation:ind 1.3s ease-in-out infinite}
+@keyframes ind{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2.5s}.prog.ind i{animation-duration:3s}}
+button.sev{font:inherit;font-size:12.5px;font-weight:600;border:0;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.pv{position:fixed;z-index:50;width:min(390px,calc(100vw - 24px));background:var(--panel);border:1px solid var(--line);border-radius:12px;
+box-shadow:0 14px 36px rgba(0,0,0,.2);padding:10px}
+.pv-h{font-size:12.5px;font-weight:600;color:var(--muted);margin:0 0 8px}
+.pv-g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.pv figure{margin:0;min-width:0}.pv img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px;background:var(--sunk);display:block}
+.pv figcaption{font-size:11.5px;margin-top:3px;font-weight:600}
+.pv figcaption span{display:block;font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:60;background:var(--text);color:var(--bg);padding:11px 18px;
+border-radius:10px;font-size:14px;box-shadow:0 10px 30px rgba(0,0,0,.25);transition:opacity .4s;max-width:calc(100vw - 32px)}
+.toast.out{opacity:0}
+.busy{min-height:220px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center}
+.busy .spin{width:28px;height:28px;border-width:3px;margin:0 0 6px;color:var(--accent)}.busy span{color:var(--muted);font-size:14px}
+button .spin{margin-right:8px}
+dialog.wiz{width:min(760px,calc(100vw - 24px));max-height:calc(100vh - 24px);padding:0;border:1px solid var(--line);border-radius:16px;background:var(--panel);color:var(--text)}
+dialog.wiz[open]{display:flex;flex-direction:column}
+dialog.wiz::backdrop{background:rgba(10,12,16,.55)}
+.whead{padding:16px 22px 0;border-bottom:1px solid var(--line)}
+.whead h2{font-size:19px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center}
+.wx{border:0;background:none;font-size:24px;line-height:1;padding:2px 8px;color:var(--muted)}
+.wsteps{list-style:none;display:flex;gap:2px;margin:0;padding:0;overflow-x:auto}
+.wsteps li{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--muted);padding:0 10px 11px;border-bottom:2px solid transparent;white-space:nowrap}
+.wsteps li span{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--sunk);font-size:12px;font-weight:700}
+.wsteps li.on{color:var(--text);border-bottom-color:var(--accent);font-weight:600}.wsteps li.on span{background:var(--accent);color:#fff}
+.wsteps li.done span{background:var(--accent-soft);color:var(--accent)}
+.wbody{padding:20px 22px;overflow:auto;flex:1;min-height:200px}
+.wbody h3{font-size:16px;margin:0 0 4px}.wbody h4{font-size:14px;margin:22px 0 8px}
+.hint{color:var(--muted);font-size:13.5px;margin:0 0 12px}
+.opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:11px 12px;cursor:pointer}
+.opt:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.opt>input{margin-top:3px;accent-color:var(--accent);width:16px;height:16px;flex:none}
+.opt b{display:block;font-size:14.5px}.opt small{display:block;color:var(--muted);font-size:12.5px;margin-top:1px}.opt.wide{grid-column:1/-1}
+.tree{display:flex;flex-wrap:wrap;gap:6px}
+.fchip{display:inline-flex;align-items:center;gap:6px;font-size:13px;padding:4px 10px;border-radius:7px;background:var(--sunk)}
+svg.ic{width:15px;height:15px;fill:var(--warn);flex:none}
+.lbl2{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
+.frow{display:flex;gap:8px}.frow input{flex:1}
+.wbody input:not([type=checkbox]):not([type=radio]),.wbody select{font:inherit;font-size:14px;color:var(--text);background:var(--sunk);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
+.wbody input:focus-visible,.wbody select:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.chk{display:flex;align-items:center;gap:8px;font-size:14px;margin:10px 0 0;cursor:pointer}.chk input{accent-color:var(--accent);width:16px;height:16px}
+.fcheck{margin-top:14px;font-size:13.5px}.fcheck div{margin:3px 0}.fcheck .ok{color:var(--ok)}
+.pk{display:flex;flex-direction:column;gap:10px;margin-top:10px}
+.pkhead{display:flex;gap:8px}.pkhead input{flex:1}
+.pklist{border:1px solid var(--line);border-radius:10px;overflow:auto;height:min(340px,45vh);background:var(--bg)}
+.pklist button{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;padding:9px 12px;font-size:14px}
+.pklist button:hover{background:var(--accent-soft)}
+.pkfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pkfoot .hint{flex:1;margin:0}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.grid2 label{display:flex;flex-direction:column;font-size:13px;font-weight:600;gap:5px;margin-top:8px}
+.sub-box{margin:8px 0 4px 26px;padding:4px 0 8px 14px;border-left:2px solid var(--line)}
+.rev{display:grid;grid-template-columns:140px minmax(0,1fr);gap:8px 14px;font-size:14px;margin:16px 0 0}.rev dt{color:var(--muted)}.rev dd{margin:0;word-break:break-word}
+.wfoot{display:flex;align-items:center;gap:10px;padding:14px 22px;border-top:1px solid var(--line)}.wfoot .err{flex:1;font-size:13.5px}
+.tres{font-size:13.5px}
+@media (max-width:480px){.top .status{display:none}.top a.btn,.top button{padding:7px 10px}}
+@media (max-width:640px){.opts,.grid2{grid-template-columns:1fr}.rev{grid-template-columns:1fr;gap:2px}.rev dd{margin-bottom:8px}.sub-box{margin-left:0}
+.dep-empty{flex-direction:column;align-items:flex-start}.wbody{padding:16px}.whead,.wfoot{padding-left:16px;padding-right:16px}}
+@media (max-width:820px){.top{padding:10px 16px;gap:10px;flex-wrap:wrap}.who,.top .sep{display:none}.top .prod{order:5;flex-basis:100%;font-size:14.5px}main{padding:20px 16px 48px}
+.stats{grid-template-columns:1fr}.card{grid-template-columns:1fr}.card img{width:100%;height:220px}}
+</style></head><body>
+<header class="top">""" + LOGO_HTML + r"""<span class="sep" aria-hidden="true"></span><span class="prod">Telecom Tower Fault Detection</span><span class="spacer"></span>
+ <span class="status" id="status"><span class="spin" aria-hidden="true"></span>Loading model...</span><span class="who" id="who"></span><a class="btn" href="/pipeline">Pipeline</a><button class="primary" id="deploy">Deploy</button><button id="logout">Sign out</button></header>
 <main>
+ <h2>Telecom tower fault check</h2>
+ <p class="sub">Each photo is first checked for a telecom tower. If there is one, the model looks for faults (rust, peeling coating, fire,
+ structural failure) and says what it sees. Runs on this computer; photos are not sent anywhere.</p>
+ <div class="stats" id="stats"></div>
+ <section class="deps"><div class="sec-head"><h2>Deployments</h2><span class="muted" id="depcount"></span></div>
+  <p class="hint" style="margin:0">Watch a folder of tower photos on a schedule: each photo is sorted into a verdict folder, a report is written and you get a summary.</p>
+  <div id="deps"></div></section>
+ <section class="sandbox"><h1>Sandbox</h1><p>Test the model on your own images. Add one or more tower photos and see what it finds.</p></section>
  <label class="drop" id="drop"><input id="file" type="file" accept="image/*" multiple hidden>
   <strong>Choose images</strong><span>or drag and drop them here &middot; JPG, PNG, WebP</span></label>
  <div class="bar-row"><span class="muted" id="count"></span><button id="clear" hidden>Clear results</button></div>
- <div id="out"><p class="empty">Results appear here. Change the model in the sidebar and existing photos are re-checked.</p></div>
-</main></div>
+ <div id="out"><p class="empty">Results appear here.</p></div>
+</main>
+<dialog class="lb" id="lb" aria-label="Photo viewer"><div class="lb-top"><div class="t"><b id="lbv"></b><span id="lbn"></span></div>
+ <span id="lbc" style="font-size:13px;color:#c9ced8"></span><button type="button" id="lbx" aria-label="Close">Close</button></div>
+ <div class="lb-main"><button type="button" class="lb-nav prev" id="lbp" aria-label="Previous photo">&#8249;</button><img id="lbi" alt="">
+ <button type="button" class="lb-nav next" id="lbnx" aria-label="Next photo">&#8250;</button></div></dialog>
+<dialog class="wiz" id="wiz" aria-labelledby="wtitle">
+ <div class="whead"><h2><span id="wtitle">Deploy the model</span><button class="wx" id="wclose" type="button" aria-label="Close">&times;</button></h2><ol class="wsteps" id="wsteps"></ol></div>
+ <div class="wbody" id="wbody"></div>
+ <div class="wfoot"><span class="err" id="werr" role="alert"></span><button type="button" id="wback">Back</button><button type="button" class="primary" id="wnext">Next</button></div>
+</dialog>
 <script>
 const $=id=>document.getElementById(id);
 const NICE={no_tower:'No telecom tower found',clean:'Clean',coating_peeling:'Coating peeling',rust_corrosion:'Rust / corrosion',fire:'Fire',structural_failure:'Structural failure'};
-let MODELS=[],items=[];
+let items=[];
 const pct=p=>Math.round(p*100)+'%';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-async function init(){
- MODELS=await (await fetch('/api/models')).json();
- const fams=[...new Set(MODELS.map(m=>m.family))];
- $('family').innerHTML=fams.map(f=>'<option>'+esc(f)+'</option>').join('');
- let saved=null;try{saved=localStorage.getItem('tf_model')}catch(e){}
- const sm=MODELS.find(m=>m.key===saved)||MODELS[0];
- $('family').value=sm.family;fillVersions(sm.key);showInfo();
-}
-function fillVersions(sel){const f=$('family').value;
- $('model').innerHTML=MODELS.filter(m=>m.family===f).map(m=>'<option value="'+m.key+'">'+esc(m.version)+'</option>').join('');
- if(sel&&MODELS.some(m=>m.key===sel&&m.family===f))$('model').value=sel}
-function cur(){return MODELS.find(m=>m.key===$('model').value)}
-function showInfo(){const m=cur();
- const acc=m.acc!=null?'<dd class="big">'+pct(m.acc)+'</dd><dd class="muted">'+esc(m.acc_note)+'</dd>':'<dd class="muted">not measured yet</dd>';
- $('minfo').innerHTML='<dt>Accuracy</dt>'+acc+'<dt>Model</dt><dd>'+esc(m.arch)+'</dd><dt>Trained on</dt><dd>'+esc(m.data)+'</dd>'
-  +(m.gate_acc!=null?'<dt>Tower check accuracy</dt><dd class="big">'+pct(m.gate_acc)+'</dd><dd class="muted">telecom tower vs no tower, on photos the check never saw</dd>':'')
-  +'<dt>Classes</dt><dd>'+m.classes.map(c=>NICE[c]).join(', ')+'</dd>'+(m.note?'<dd class="note">'+esc(m.note)+'</dd>':'');
-}
-function picked(){try{localStorage.setItem('tf_model',$('model').value)}catch(e){};showInfo();rerun()}
-$('family').onchange=()=>{fillVersions();picked()};
-$('model').onchange=picked;
-$('cmp').onchange=rerun;
+async function api(url,opt){const r=await fetch(url,opt);if(r.status===401){location.replace('/login');throw new Error('Signed out')}return r}
+async function init(){const d=await (await api('/api/me')).json();$('who').textContent=d.user;
+ const m=d.model,stat=(l,v,s)=>'<div class="stat"><span class="lbl">'+l+'</span><b>'+v+'</b>'+(s?'<small>'+s+'</small>':'')+'</div>';
+ $('stats').innerHTML=stat('Model','Qwen3.5-9B','tower check + fine-tuned '+esc(m.version_label||'')+', 4-bit')
+  +stat('Tower check accuracy',m.gate_acc!=null?pct(m.gate_acc):'n/a','tower vs no tower, unseen photos')
+  +stat('Fault accuracy',m.fault_acc!=null?pct(m.fault_acc):'n/a',esc(m.fault_note||''));
+ poll()}
+async function poll(){let wait=3000;try{const d=await (await api('/api/status')).json();
+ if(d.training){$('status').innerHTML=SPIN+'Training a new version';$('status').className='status'}
+ else if(d.ready){$('status').textContent='Model ready';$('status').className='status ready';wait=15000}
+ else{$('status').innerHTML=SPIN+'Loading model...';$('status').className='status'}}catch(e){}
+ setTimeout(poll,wait)}
+$('logout').onclick=async()=>{await fetch('/api/logout',{method:'POST'});location.replace('/login')};
 const inp=$('file'),drop=$('drop');
 inp.onchange=()=>{add(inp.files);inp.value=''};
 ['dragover','dragenter'].forEach(e=>drop.addEventListener(e,ev=>{ev.preventDefault();drop.classList.add('over')}));
@@ -406,94 +471,460 @@ function add(files){const fresh=[...files].filter(f=>f.type.startsWith('image/')
  if(!items.length)$('out').innerHTML='';
  for(const f of fresh){const it={file:f,url:URL.createObjectURL(f),el:document.createElement('div')};it.el.className='card';items.unshift(it);$('out').prepend(it.el);run(it)}
  count()}
-function rerun(){items.forEach(run)}
-async function run(it){const key=$('cmp').checked?'all':$('model').value;
- it.el.innerHTML='<img src="'+it.url+'" alt=""><div><div class="name"></div><div class="verdict muted">Checking...</div></div>';
+async function run(it){
+ it.el.innerHTML=shot(it)+'<div><div class="name"></div><div class="verdict muted">'+SPIN+'Checking...</div></div>';
  it.el.querySelector('.name').textContent=it.file.name;
- try{const r=await fetch('/api/predict?model='+key,{method:'POST',body:it.file});const d=await r.json();if(d.error)throw new Error(d.error);
-  const body=key==='all'?compareHTML(d.results):singleHTML(d.results[0]);
-  it.el.innerHTML='<img src="'+it.url+'" alt=""><div><div class="name"></div>'+body+'</div>';
+ try{const r=await api('/api/predict',{method:'POST',body:it.file});const d=await r.json();if(d.error)throw new Error(d.error);
+  it.res=d;it.el.innerHTML=shot(it)+'<div><div class="name"></div>'+resultHTML(d)+'</div>';
   it.el.querySelector('.name').textContent=it.file.name;
- }catch(e){it.el.querySelector('.verdict').innerHTML='<span class="err">Could not read this image: '+esc(e.message)+'</span>'}}
-function singleHTML(r){if(r.error)return '<div class="verdict err">'+esc(r.label)+': '+esc(r.error)+'</div>';
- const top=r.probs[0],clean=top.cls==='clean';
- if(top.cls==='no_tower')return '<div class="verdict v-none">No telecom tower found<span class="chip model">'+esc(r.label)+'</span></div>'
+ }catch(e){it.el.querySelector('.verdict').innerHTML='<span class="err">Could not check this image: '+esc(e.message)+'</span>'}}
+const shot=it=>'<button type="button" class="shot" aria-label="View '+esc(it.file.name)+' larger"><img src="'+it.url+'" alt=""></button>';
+function verdictText(r){if(!r)return 'Checking...';const t=r.probs[0];return t.cls==='no_tower'?'No telecom tower found':NICE[t.cls]+' '+pct(t.p)}
+let lbAt=0;
+function lbShow(i){if(!items.length)return;lbAt=(i+items.length)%items.length;const it=items[lbAt];
+ $('lbi').src=it.url;$('lbi').alt=it.file.name;$('lbv').textContent=verdictText(it.res);$('lbn').textContent=it.file.name;
+ $('lbc').textContent=items.length>1?(lbAt+1)+' of '+items.length:'';$('lbp').hidden=$('lbnx').hidden=items.length<2;
+ if(!$('lb').open)$('lb').showModal()}
+$('out').addEventListener('click',e=>{const b=e.target.closest('.shot');if(!b)return;const i=items.findIndex(x=>x.el.contains(b));if(i>=0)lbShow(i)});
+$('lbx').onclick=()=>$('lb').close();$('lbp').onclick=()=>lbShow(lbAt-1);$('lbnx').onclick=()=>lbShow(lbAt+1);
+$('lb').addEventListener('click',e=>{if(e.target.id==='lb'||e.target.classList.contains('lb-main'))$('lb').close()});
+$('lb').addEventListener('keydown',e=>{if(e.key==='ArrowLeft')lbShow(lbAt-1);else if(e.key==='ArrowRight')lbShow(lbAt+1)});
+function resultHTML(r){const top=r.probs[0],clean=top.cls==='clean';
+ if(top.cls==='no_tower')return '<div class="verdict v-none">No telecom tower found</div>'
   +'<div class="why">'+esc(r.reason)+'</div><div class="seen">Tower check: '+pct(r.tower_p)+' chance of a telecom tower (needs 50%).</div>';
- const gate=r.tower_p!=null?'<div class="gate">&#10003; Telecom tower found ('+pct(r.tower_p)+')</div>':'';
  return '<div class="verdict '+(clean?'v-clean':'v-fault')+'">'+NICE[top.cls]+' '+pct(top.p)
-  +(top.p<0.6?'<span class="chip warn">low confidence, check manually</span>':'')+'<span class="chip model">'+esc(r.label)+'</span></div>'
-  +gate+(r.model_reason?'<div class="seen"><b>What the model sees:</b> '+esc(r.model_reason)+'</div>':'')
+  +(top.p<0.6?'<span class="chip warn">low confidence, check manually</span>':'')+'</div>'
+  +'<div class="gate">&#10003; Telecom tower found ('+pct(r.tower_p)+')</div>'
+  +(r.model_reason?'<div class="seen"><b>What the model sees:</b> '+esc(r.model_reason)+'</div>':'')
   +'<div class="why">'+esc(r.reason)+'</div><div class="bars">'
   +r.probs.map(x=>'<span>'+NICE[x.cls]+'</span><div class="track"><div class="fill" style="width:'+(x.p*100).toFixed(1)+'%"></div></div><span>'+pct(x.p)+'</span>').join('')+'</div>'}
-function compareHTML(rs){const okr=rs.filter(r=>!r.error);const counts={};okr.forEach(r=>{const t=r.probs[0].cls;counts[t]=(counts[t]||0)+1});
- const best=Object.entries(counts).sort((a,b)=>b[1]-a[1])[0]||['clean',0];
- return '<table class="cmp"><thead><tr><th>Model</th><th>Says</th><th style="text-align:right">Conf.</th></tr></thead><tbody>'
-  +rs.map(r=>{if(r.error)return '<tr><td>'+esc(r.label)+'</td><td colspan="2" class="muted">'+esc(r.error)+'</td></tr>';
-  const t=r.probs[0];return '<tr><td>'+esc(r.label)+'</td><td><span class="tag '+(t.cls==='clean'?'clean':(t.cls==='no_tower'?'none':'fault'))+'">'+NICE[t.cls]+'</span>'
-  +(t.p<0.6?' <span class="chip warn">low</span>':'')+'</td><td class="p">'+pct(t.p)+'</td></tr>'}).join('')
-  +'</tbody></table><div class="agree">'+best[1]+' of '+okr.length+' models say '+NICE[best[0]]+'.</div>'}
-$('bench').onclick=async()=>{const b=$('bench');b.disabled=true;b.textContent='Running...';$('benchout').innerHTML='';
- try{const d=await (await fetch('/api/evaluate',{method:'POST'})).json();if(d.error)throw new Error(d.error);
-  $('benchout').innerHTML='<p class="muted" style="margin:10px 0 4px">'+d.n+' test photos</p><table>'
-   +d.models.map(m=>'<tr><td>'+esc(m.label)+'</td><td class="n">'+(m.error?'<span class="muted" title="'+esc(m.error)+'">n/a</span>':'<b>'+m.correct+'/'+m.total+'</b>')+'</td></tr>').join('')+'</table>'
-   +'<details style="margin-top:8px"><summary class="muted">Per photo</summary>'+d.models.map(m=>'<p style="margin:8px 0 2px"><b>'+esc(m.label)+'</b></p>'
-   +m.items.map(i=>'<div class="muted">'+(i.ok?'&#10003; ':'&#10007; ')+esc(i.file)+': '+NICE[i.pred]+' '+pct(i.p)+(i.ok?'':' (true: '+NICE[i.true]+')')+'</div>').join('')).join('')+'</details>';
- }catch(e){$('benchout').innerHTML='<p class="err">'+esc(e.message)+'</p>'}
- b.disabled=false;b.textContent='Run benchmark'};
-init();
+
+// ================= Deploy =================
+const FOLD='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
+const DRIVE='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true" style="fill:var(--muted)"><path d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zm13 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg>';
+const FMT={xlsx:['Excel (.xlsx)','Summary sheet plus a colour-coded table of every photo'],html:['HTML report','Opens in any browser, with photo thumbnails'],
+ csv:['CSV','Plain table that opens in Excel or any other tool'],json:['JSON','For other software to read']};
+const STEPS=['Output format','Folders','Schedule','Notifications','Review'];
+const SCH=[['once','Run once','Check the photos in the folder one time, right after deploying'],['m15','Every 15 minutes'],['m60','Every hour'],
+ ['daily','Once a day'],['custom','Custom interval']];
+const SPIN='<span class="spin" aria-hidden="true"></span>';
+const WHEN=[['always','After every check that finds new photos'],['problems','Only when a problem is found','Immediate action, attention soon, or photos the model is unsure about'],
+ ['urgent','Only when something needs immediate action','Fire or structural failure']];
+const HOOKS={teams:['Microsoft Teams','In Teams, open the channel > ... > Workflows > "Post to a channel when a webhook request is received", then paste the link it gives you.'],
+ slack:['Slack','In Slack, add the Incoming Webhooks app to a channel, then paste the webhook link.'],
+ generic:['Another app (webhook)','Any https link. It receives the full summary as JSON, so other tools (ticketing, SMS gateways, dashboards) can act on it.']};
+let W=null,DEPS=[],depT=null;
+const post=(u,b)=>api(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})}).then(r=>r.json());
+function newW(){return {step:0,formats:['xlsx','html'],input:'',output:'',recursive:true,picking:null,pickPath:'',pkParent:null,sch:'once',daily:'08:00',cn:2,cu:60,run_now:true,
+ when:'always',desktop:true,useEmail:false,email:{to:'',attach:true},mailFrom:null,useHook:false,hook:{kind:'teams',url:''},name:''}}
+function openWizard(){W=newW();renderW();$('wiz').showModal()}
+$('deploy').onclick=openWizard;
+$('wclose').onclick=()=>$('wiz').close();
+$('wback').onclick=()=>{W.step--;renderW()};
+$('wnext').onclick=()=>next();
+function renderW(){
+ $('wsteps').innerHTML=STEPS.map((s,i)=>'<li class="'+(i===W.step?'on':i<W.step?'done':'')+'"><span>'+(i<W.step?'&#10003;':i+1)+'</span>'+s+'</li>').join('');
+ $('werr').textContent='';$('wback').hidden=W.step===0||!!W.picking;$('wnext').hidden=!!W.picking;
+ $('wnext').textContent=W.step===STEPS.length-1?'Deploy':'Next';$('wnext').disabled=false;
+ [sFormat,sFolders,sSchedule,sNotify,sReview][W.step]();$('wbody').scrollTop=0}
+function each(sel,fn){$('wbody').querySelectorAll(sel).forEach(fn)}
+function buildCfg(){let s;
+ if(W.sch==='once')s={type:'once'};else if(W.sch==='daily')s={type:'daily',time:W.daily};else if(W.sch==='custom')s={type:'interval',minutes:Math.round(+W.cn*+W.cu)};else s={type:'interval',minutes:+W.sch.slice(1)};
+ return {name:W.name,formats:W.formats,input:W.input,output:W.output,recursive:W.recursive,schedule:s,run_now:W.run_now,
+  notify:{when:W.when,desktop:W.desktop,email:W.useEmail?Object.assign({},W.email):null,webhook:W.useHook?Object.assign({},W.hook):null}}}
+function schText(s){if(s.type==='once')return 'Run once';if(s.type==='daily')return 'Every day at '+s.time;const m=s.minutes;
+ return m%1440===0?(m===1440?'Every day':'Every '+m/1440+' days'):m%60===0?(m===60?'Every hour':'Every '+m/60+' hours'):'Every '+m+' minutes'}
+
+function sFormat(){
+ $('wbody').innerHTML='<h3>What format do you want the results in?</h3><p class="hint">Pick one or more. A new report is written each time a check finds new photos.</p><div class="opts">'
+ +Object.entries(FMT).map(([k,v])=>'<label class="opt"><input type="checkbox" value="'+k+'"'+(W.formats.includes(k)?' checked':'')+'><span><b>'+v[0]+'</b><small>'+v[1]+'</small></span></label>').join('')+'</div>';
+ each('input[type=checkbox]',c=>c.onchange=()=>{W.formats=[...$('wbody').querySelectorAll('input:checked')].map(x=>x.value)})}
+
+function sFolders(){if(W.picking)return sPicker();
+ const row=(k,l)=>'<label class="lbl2" for="f_'+k+'">'+l+'</label><div class="frow"><input id="f_'+k+'" placeholder="Browse, or paste a folder path" spellcheck="false" autocomplete="off"><button type="button" data-browse="'+k+'">Browse...</button></div>';
+ $('wbody').innerHTML='<h3>Which folder should it watch?</h3><p class="hint">Photos added to this folder are checked on the schedule you choose next.</p>'+row('input','Folder to watch')
+ +'<label class="chk"><input type="checkbox" id="f_rec"'+(W.recursive?' checked':'')+'> Include photos in subfolders</label>'
+ +'<h3 style="margin-top:26px">Where should the results go?</h3><p class="hint">Photos are copied here, sorted by verdict, with the reports. The watched folder is left as it is.</p>'+row('output','Output folder')+'<div class="fcheck" id="fcheck"></div>';
+ ['input','output'].forEach(k=>{const el=$('f_'+k);el.value=W[k];el.oninput=()=>{W[k]=el.value.trim().replace(/^"|"$/g,'');clearTimeout(W.ft);W.ft=setTimeout(()=>checkF(),400)}});
+ $('f_rec').onchange=ev=>{W.recursive=ev.target.checked;checkF()};
+ each('[data-browse]',b=>b.onclick=()=>{W.picking=b.dataset.browse;W.pickPath=W[W.picking]||'';renderW()});
+ checkF()}
+async function checkF(all){if(!$('fcheck'))return null;
+ if(!W.input&&!W.output&&!all){$('fcheck').innerHTML='';return null}
+ const d=await post('/api/deploy/check',{input:W.input,output:W.output,recursive:W.recursive});if(!$('fcheck'))return d;
+ const errs=all?d.errors:d.errors.filter(e=>!/^Choose/.test(e));
+ $('fcheck').innerHTML=errs.map(e=>'<div class="err">'+esc(e)+'</div>').join('')
+  +(d.images!=null?'<div class="ok">&#10003; '+d.images+' photo'+(d.images===1?'':'s')+' in the watched folder'+(d.images?' will be checked on the first run':'')+'.</div>':'')
+  +(W.output&&d.output_exists===false?'<div class="muted">The output folder does not exist yet. It will be created.</div>':'')
+  +(d.output_inside_input?'<div class="muted">The output folder is inside the watched folder. It is skipped when looking for new photos.</div>':'');
+ return d}
+function sPicker(){const k=W.picking;
+ $('wbody').innerHTML='<h3>Choose the '+(k==='input'?'folder to watch':'output folder')+'</h3><div class="pk"><div class="pkhead"><button type="button" id="pkup">&#8593; Up</button>'
+ +'<input id="pkpath" spellcheck="false" aria-label="Folder path"><button type="button" id="pkgo">Go</button></div><div class="pklist" id="pklist"></div>'
+ +'<div class="pkfoot"><span class="hint" id="pkinfo"></span>'+(k==='output'?'<button type="button" id="pknew">New folder</button>':'')
+ +'<button type="button" id="pkcancel">Cancel</button><button type="button" class="primary" id="pkok">Use this folder</button></div></div>';
+ $('pkup').onclick=()=>pkLoad(W.pkParent==null?'':W.pkParent);
+ $('pkgo').onclick=()=>pkLoad($('pkpath').value.trim().replace(/^"|"$/g,''));
+ $('pkpath').onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();$('pkgo').click()}};
+ $('pkcancel').onclick=()=>{W.picking=null;renderW()};
+ $('pkok').onclick=()=>{W[k]=W.pickPath;W.picking=null;renderW()};
+ if($('pknew'))$('pknew').onclick=async()=>{const n=prompt('Name of the new folder');if(!n)return;
+  const d=await post('/api/fs/mkdir',{path:W.pickPath,name:n.trim()});if(d.error){$('pkinfo').innerHTML='<span class="err">'+esc(d.error)+'</span>';return}pkLoad(d.path)};
+ pkLoad(W.pickPath)}
+async function pkLoad(p){const d=await (await api('/api/fs?path='+encodeURIComponent(p))).json();
+ if(d.error){$('pkinfo').innerHTML='<span class="err">'+esc(d.error)+'</span>';return}
+ W.pickPath=d.path;W.pkParent=d.parent;$('pkpath').value=d.path;$('pkup').disabled=d.parent===null;$('pkok').disabled=!d.path;if($('pknew'))$('pknew').disabled=!d.path;
+ $('pklist').innerHTML=d.dirs.length?d.dirs.map(x=>'<button type="button" data-p="'+esc(x.path)+'">'+(x.drive?DRIVE:FOLD)+esc(x.name)+(x.drive?' <span class="muted">drive</span>':'')+'</button>').join('')
+  :'<p class="empty">No folders in here.</p>';
+ $('pklist').querySelectorAll('[data-p]').forEach(b=>b.onclick=()=>pkLoad(b.dataset.p));
+ $('pkinfo').textContent=d.path?(d.images+' photo'+(d.images===1?'':'s')+' directly in this folder'):'Pick a place or a drive to start.'}
+
+function sSchedule(){
+ $('wbody').innerHTML='<h3>When should it run?</h3><p class="hint">Repeating checks only look at photos that are new or changed since the last check.</p><div class="opts">'
+ +SCH.map(([k,l,s])=>'<label class="opt wide"><input type="radio" name="sch" value="'+k+'"'+(W.sch===k?' checked':'')+'><span><b>'+l+'</b>'
+  +(s?'<small>'+s+'</small>':'')
+  +(k==='daily'?'<small>At <input type="time" id="s_time" value="'+W.daily+'"> every day</small>':'')
+  +(k==='custom'?'<small>Every <input type="number" id="s_n" min="1" max="999" value="'+W.cn+'" style="width:80px"> <select id="s_u"><option value="1">minutes</option><option value="60">hours</option><option value="1440">days</option></select> (5 minutes to 7 days)</small>':'')
+  +'</span></label>').join('')+'</div><label class="chk" id="s_nowrow" style="margin-top:16px"><input type="checkbox" id="s_now"'+(W.run_now?' checked':'')+'> Also run the first check right after deploying</label>'
+ +'<p class="hint" style="margin-top:10px">Checks run while the Sandbox server is running on this computer.</p>';
+ const sync=()=>{$('s_nowrow').hidden=W.sch==='once'};
+ const pick=k=>{W.sch=k;each('input[name=sch]',r=>{r.checked=r.value===k});sync()};
+ each('input[name=sch]',r=>r.onchange=()=>{W.sch=r.value;sync()});sync();
+ $('s_time').onfocus=$('s_time').onclick=()=>pick('daily');$('s_time').onchange=$('s_time').oninput=ev=>{W.daily=ev.target.value;pick('daily')};
+ $('s_n').onfocus=$('s_u').onfocus=$('s_n').onclick=$('s_u').onclick=()=>pick('custom');
+ $('s_n').oninput=ev=>{W.cn=ev.target.value};$('s_u').value=String(W.cu);$('s_u').onchange=ev=>{W.cu=+ev.target.value};
+ $('s_now').onchange=ev=>{W.run_now=ev.target.checked}}
+
+function sNotify(){const e=W.email,h=W.hook;
+ $('wbody').innerHTML='<h3>When should it notify you?</h3><div class="opts">'
+ +WHEN.map(([k,l,s])=>'<label class="opt wide"><input type="radio" name="when" value="'+k+'"'+(W.when===k?' checked':'')+'><span><b>'+l+'</b>'+(s?'<small>'+s+'</small>':'')+'</span></label>').join('')+'</div>'
+ +'<h3 style="margin-top:24px">How should it notify you?</h3><p class="hint">Pick any. Every notification gives the crux: how many towers need immediate action, which need attention soon, and how many are good.</p>'
+ +'<div class="opts"><label class="opt wide"><input type="checkbox" id="n_desk"'+(W.desktop?' checked':'')+'><span><b>Desktop notification</b><small>Windows pop-up on this computer. Click it to open the report.</small></span></label>'
+ +'<label class="opt wide"><input type="checkbox" id="n_mail"'+(W.useEmail?' checked':'')+'><span><b>Email</b><small>Summary email with the report attached.</small></span></label></div>'
+ +'<div class="sub-box" id="mailbox"'+(W.useEmail?'':' hidden')+'><label class="lbl2" for="e_to">Send to</label><input id="e_to" type="text" inputmode="email" autocomplete="off" spellcheck="false" placeholder="you@company.com, team@company.com" style="width:100%">'
+  +'<label class="chk"><input type="checkbox" id="e_att"'+(e.attach?' checked':'')+'> Attach the report</label>'
+  +'<p class="hint" id="e_from" style="margin:8px 0 0"></p></div>'
+ +'<div class="opts" style="margin-top:10px"><label class="opt wide"><input type="checkbox" id="n_hook"'+(W.useHook?' checked':'')+'><span><b>Microsoft Teams, Slack or another app</b><small>Posts the summary to a chat channel, or to any app, through a webhook link.</small></span></label></div>'
+ +'<div class="sub-box" id="hookbox"'+(W.useHook?'':' hidden')+'><div class="grid2"><label>App<select id="h_kind">'+Object.entries(HOOKS).map(([k,v])=>'<option value="'+k+'">'+v[0]+'</option>').join('')+'</select></label>'
+  +'<label>Webhook link<input id="h_url" placeholder="https://..."></label></div><p class="hint" id="h_help" style="margin:8px 0 0"></p></div>'
+ +'<div style="margin-top:18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button type="button" id="n_test">Send a test notification</button><span class="tres" id="n_res"></span></div>'
+ ;
+ each('input[name=when]',r=>r.onchange=()=>{W.when=r.value});
+ $('n_desk').onchange=ev=>{W.desktop=ev.target.checked};
+ $('n_mail').onchange=ev=>{W.useEmail=ev.target.checked;$('mailbox').hidden=!W.useEmail};
+ $('n_hook').onchange=ev=>{W.useHook=ev.target.checked;$('hookbox').hidden=!W.useHook};
+ $('e_to').value=e.to;$('e_to').oninput=ev=>{e.to=ev.target.value.trim()};
+ $('e_att').onchange=ev=>{e.attach=ev.target.checked};
+ api('/api/email-sender').then(r=>r.json()).then(d=>{if(!$('e_from'))return;W.mailFrom=d.address||'';
+  $('e_from').innerHTML=d.address?'Sent from '+esc(d.address)+'.':'<span class="err">Email sending is not set up on this server yet.</span> Run <code>set_email_sender.py</code> once to choose the Gmail account emails come from.'}).catch(()=>{});
+ const help=()=>{$('h_help').textContent=HOOKS[h.kind][1]};
+ $('h_kind').value=h.kind;$('h_kind').onchange=ev=>{h.kind=ev.target.value;help()};help();
+ $('h_url').value=h.url;$('h_url').oninput=ev=>{h.url=ev.target.value.trim()};
+ $('n_test').onclick=async()=>{const c=buildCfg();
+  if(!c.notify.desktop&&!c.notify.email&&!c.notify.webhook){$('n_res').textContent='Pick at least one way to be notified first.';return}
+  $('n_test').disabled=true;$('n_res').textContent='Sending...';
+  const d=await post('/api/deploy/test-notify',{config:c});$('n_test').disabled=false;
+  $('n_res').innerHTML=d.error?'<span class="err">'+esc(d.error)+'</span>':Object.entries(d.results).map(([k,v])=>esc(k)+': '+(v==='sent'?'<span style="color:var(--ok)">sent &#10003;</span>':'<span class="err">'+esc(v)+'</span>')).join(' &middot; ')}}
+
+function sReview(){const c=buildCfg();
+ if(!W.name)W.name=(W.input.split(/[\\/]/).filter(Boolean).pop()||'Deployment').replace(/:$/,'');
+ const ch=[c.notify.desktop&&'Desktop notification',c.notify.email&&('Email to '+c.notify.email.to),c.notify.webhook&&HOOKS[c.notify.webhook.kind][0]].filter(Boolean);
+ $('wbody').innerHTML='<h3>Review and deploy</h3><p class="hint">You can run, pause or delete this deployment later from the Deployments list.</p>'
+ +'<label class="lbl2" for="r_name">Deployment name</label><input id="r_name" maxlength="60" style="width:100%">'
+ +'<dl class="rev"><dt>Report format</dt><dd>'+c.formats.map(f=>FMT[f][0]).join(', ')+'</dd>'
+ +'<dt>Watch</dt><dd>'+esc(c.input)+(c.recursive?' (and subfolders)':'')+'</dd><dt>Results to</dt><dd>'+esc(c.output)+'</dd>'
+ +'<dt>When</dt><dd>'+(c.schedule.type==='once'?'Run once, right after deploying':schText(c.schedule)+(c.run_now?', first check right after deploying':''))+'</dd>'
+ +'<dt>Notify</dt><dd>'+(ch.length?esc(ch.join(', '))+'<br><span class="muted">'+WHEN.find(w=>w[0]===c.notify.when)[1]+'</span>':'<span class="err">No notifications chosen</span>')+'</dd></dl>';
+ $('r_name').value=W.name;$('r_name').oninput=ev=>{W.name=ev.target.value}}
+
+async function next(){const err=t=>{$('werr').textContent=t};
+ if(W.step===0&&!W.formats.length)return err('Pick at least one format.');
+ if(W.step===1){const b=$('wnext');b.disabled=true;b.innerHTML=SPIN+'Checking folders...';
+  let d;try{d=await checkF(true)}finally{b.disabled=false;b.textContent='Next'}
+  if(d&&d.errors.length)return err(d.errors[0])}
+ if(W.step===2){const s=buildCfg().schedule;
+  if(s.type==='interval'&&!(s.minutes>=5&&s.minutes<=10080))return err('Choose a frequency between 5 minutes and 7 days.');
+  if(s.type==='daily'&&!s.time)return err('Choose a time of day.')}
+ if(W.step===3){if(W.useEmail&&!/^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+([,;\s]+[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+)*[,;\s]*$/.test(W.email.to))return err('Type the email address to send to.');
+  if(W.useEmail&&W.mailFrom==='')return err('Email sending is not set up on this server yet. Turn email off, or run set_email_sender.py first.');
+  if(W.useHook&&!/^https:\/\//.test(W.hook.url))return err('Paste a webhook link that starts with https://')}
+ if(W.step<STEPS.length-1){W.step++;return renderW()}
+ const body=$('wbody').innerHTML;
+ $('wnext').disabled=true;$('wback').disabled=true;$('wnext').innerHTML=SPIN+'Deploying...';
+ $('wbody').innerHTML='<div class="busy">'+SPIN+'<b>Setting up your deployment</b><span>Creating the output folders and starting the first check...</span></div>';
+ let d;try{d=await post('/api/deployments',buildCfg())}catch(e){d={error:e.message}}
+ $('wback').disabled=false;
+ if(d.error){$('wbody').innerHTML=body;sReview();$('wnext').disabled=false;$('wnext').textContent='Deploy';return err(d.error)}
+ $('wiz').close();await loadDeps();
+ toast(d.deployment.schedule.type==='once'||W.run_now?'Deployed. The first check is starting now.':'Deployed. First check '+rel(d.deployment.status.next_run)+'.');
+ $('deps').scrollIntoView({behavior:'smooth',block:'start'})}
+function toast(t){const el=document.createElement('div');el.className='toast';el.setAttribute('role','status');el.textContent=t;document.body.appendChild(el);
+ setTimeout(()=>el.classList.add('out'),3800);setTimeout(()=>el.remove(),4300)}
+
+// ---- deployments list ----
+async function loadDeps(){clearTimeout(depT);
+ try{const d=await (await api('/api/deployments')).json();DEPS=d.deployments;renderDeps()}catch(e){}
+ depT=setTimeout(loadDeps,DEPS.some(x=>x.status.running)?2000:20000)}
+function rel(ts){const s=ts-Date.now()/1000;if(s<=45)return 'now';if(s<3600)return 'in '+Math.round(s/60)+' min';
+ const d=new Date(ts*1000),tm=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ return (d.toDateString()===new Date().toDateString()?'today':d.toLocaleDateString([],{weekday:'short',day:'numeric',month:'short'}))+' at '+tm}
+const ago=ts=>new Date(ts*1000).toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+const sev=(d,g,n,l)=>{const s=d.status.last_summary,has=n>0&&s&&(s[g+'_items']||[]).some(i=>i.copied);
+ return has?'<button type="button" class="sev '+g+' has" data-dep="'+d.id+'" data-g="'+g+'" aria-label="'+n+' '+l+': show example photos">'+n+' '+l+'</button>'
+  :'<span class="sev '+g+'">'+n+' '+l+'</span>'};
+function runText(d){const p=d.progress;if(!p)return 'Starting';
+ if(p.stage==='Checking'&&p.total)return 'Checking '+p.done+' of '+p.total;
+ if(p.stage==='Loading the model')return 'Loading the model (about a minute on the first run)';return p.stage}
+function progHTML(d){const p=d.progress;
+ return p&&p.stage==='Checking'&&p.total?'<div class="prog"><i style="width:'+Math.max(3,Math.round(100*p.done/p.total))+'%"></i></div>':'<div class="prog ind"><i></i></div>'}
+// ---- hover previews of sorted photos ----
+let PV=null,pvFor=null;
+function hidePV(){if(PV){PV.remove();PV=null;pvFor=null}}
+function showPV(chip){if(pvFor===chip)return;hidePV();
+ const d=DEPS.find(x=>x.id===chip.dataset.dep),s=d&&d.status.last_summary;if(!s)return;
+ const all=(s[chip.dataset.g+'_items']||[]).filter(i=>i.copied),items=all.slice(0,6),total=s[chip.dataset.g]||all.length;if(!items.length)return;
+ PV=document.createElement('div');PV.className='pv';PV.setAttribute('role','tooltip');pvFor=chip;
+ PV.innerHTML='<div class="pv-h">'+esc(chip.textContent)+(total>items.length?' &middot; '+items.length+' of '+total+' shown':'')+'</div><div class="pv-g">'
+  +items.map(i=>'<figure><img src="/api/deployments/thumb?id='+encodeURIComponent(d.id)+'&path='+encodeURIComponent(i.copied)+'" alt=""><figcaption>'
+  +esc(i.verdict)+(typeof i.p==='number'?' '+pct(i.p):'')+'<span>'+esc(i.file)+'</span></figcaption></figure>').join('')+'</div>';
+ document.body.appendChild(PV);
+ const r=chip.getBoundingClientRect(),w=PV.offsetWidth,h=PV.offsetHeight,vw=document.documentElement.clientWidth;
+ PV.style.left=Math.max(12,Math.min(r.left,vw-w-12))+'px';
+ PV.style.top=(r.bottom+8+h>innerHeight&&r.top-8-h>0?r.top-8-h:r.bottom+8)+'px'}
+document.addEventListener('mouseover',e=>{const c=e.target.closest&&e.target.closest('.sev.has');if(c)showPV(c);else if(PV&&!e.target.closest('.pv'))hidePV()});
+document.addEventListener('focusin',e=>{const c=e.target.closest&&e.target.closest('.sev.has');if(c)showPV(c);else hidePV()});
+document.addEventListener('click',e=>{const c=e.target.closest&&e.target.closest('.sev.has');if(c){pvFor===c?hidePV():showPV(c)}else if(!e.target.closest('.pv'))hidePV()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hidePV()});
+addEventListener('scroll',hidePV,{passive:true});
+function renderDeps(){const el=$('deps');$('depcount').textContent=DEPS.length?DEPS.length+' deployment'+(DEPS.length>1?'s':''):'';
+ if(!DEPS.length){el.innerHTML='<div class="dep-empty"><div><b>No deployments yet</b><span>Click Deploy to choose a folder, a schedule and how you want to be notified.</span></div><button class="primary" type="button" id="dep0">Deploy</button></div>';
+  $('dep0').onclick=openWizard;return}
+ el.innerHTML=DEPS.map(depHTML).join('');
+ el.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>depAct(b.dataset.id,b.dataset.act,b))}
+function depHTML(d){const st=d.status,s=st.last_summary,n=d.notify,once=d.schedule.type==='once';
+ const pill=st.running?'<span class="pill run">'+SPIN+esc(runText(d))+'...</span>':once&&st.completed?'<span class="pill done">Completed</span>'
+  :d.active&&d.held?'<span class="pill" title="'+esc(d.held)+'">Waiting for training to finish</span>'
+  :d.active?'<span class="pill on">Active</span>':'<span class="pill">Paused</span>';
+ const ch=[n.desktop&&'desktop',n.email&&'email to '+n.email.to,n.webhook&&(HOOKS[n.webhook.kind]||['webhook'])[0]].filter(Boolean).join(', ')||'none';
+ let last='<div class="muted" style="font-size:13px">No photos checked yet.'+(st.last_run?' Last check '+ago(st.last_run)+' found no new photos.':'')+'</div>';
+ if(s){last='<div style="font-size:13px" class="muted">Latest results: '+esc(s.when)+', '+s.n+' new photo'+(s.n===1?'':'s')
+  +(st.last_run&&st.last_run_new===0?' &middot; last check '+ago(st.last_run)+' found nothing new':'')+'</div><div class="sevs">'
+  +sev(d,'urgent',s.urgent,'immediate action')+sev(d,'attention',s.attention,'attention soon')+(s.review?sev(d,'review',s.review,'unsure'):'')+sev(d,'good',s.good,'good')
+  +(s.no_tower?sev(d,'no_tower',s.no_tower,'no tower'):'')+(s.error?sev(d,'error',s.error,'unreadable'):'')+'</div>'
+  +(Object.keys(s).some(k=>/_items$/.test(k)&&(s[k]||[]).some(i=>i.copied))?'<div class="muted" style="font-size:12px">Hover over a count to see example photos.</div>':'')
+  +(st.last_notify?'<div class="muted" style="font-size:12.5px">Notified: '+Object.entries(st.last_notify).map(([k,v])=>esc(k)+' '+(v==='sent'?'&#10003;':'<span class="err">'+esc(v)+'</span>')).join(' &middot; ')+'</div>':'')}
+ return '<div class="dep"><div class="dep-top"><b>'+esc(d.name)+'</b>'+pill+'<span class="muted" style="font-size:13px">'+esc(d.schedule_text)
+ +(d.active&&!st.running&&st.next_run?' &middot; next check '+rel(st.next_run):'')+'</span></div>'
+ +'<div class="dep-meta"><span>Watching <code>'+esc(d.input)+'</code></span><span>Results in <code>'+esc(d.output)+'</code> &middot; '+d.formats.map(f=>FMT[f][0]).join(', ')+'</span><span>Notify: '+esc(ch)+'</span></div>'
+ +(st.running?progHTML(d):'')+last+(st.last_error?'<div class="err" style="font-size:13px;margin-top:4px">'+esc(st.last_error)+'</div>':'')
+ +'<div class="dep-act"><button data-act="run" data-id="'+d.id+'"'+(st.running?' disabled':'')+'>'+(once&&st.runs?'Check again':'Run now')+'</button>'
+ +(once?'':'<button data-act="'+(d.active?'pause':'resume')+'" data-id="'+d.id+'">'+(d.active?'Pause':'Resume')+'</button>')
+ +'<button data-act="open" data-id="'+d.id+'">Open output folder</button>'+(s&&s.reports&&s.reports.length?'<button data-act="report" data-id="'+d.id+'">Open latest report</button>':'')
+ +'<button class="danger" data-act="delete" data-id="'+d.id+'">Delete</button></div></div>'}
+async function depAct(id,act,b){if(act==='delete'&&!confirm('Delete this deployment? Its output folders and reports are kept.'))return;
+ b.disabled=true;const d=await post('/api/deployments/action',{id,action:act});if(d.error)alert(d.error);loadDeps()}
+init();loadDeps();
 </script></body></html>"""
+
+PIPE_PAGE = pipeline_page.page(BASE_CSS, LOGO_HTML)
+LOCAL = ("127.0.0.1", "::1")
 
 
 class H(BaseHTTPRequestHandler):
-    def _send(self, code, body, ctype="application/json"):
+    def _send(self, code, body, ctype="application/json", headers=()):
         data = body.encode() if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if not ctype.startswith("image/"):
+            self.send_header("Cache-Control", "no-store")
+        for k, v in headers:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
+    def _json(self, code, obj, headers=()):
+        self._send(code, json.dumps(obj), headers=headers)
+
+    def _redirect(self, to):
+        self.send_response(302); self.send_header("Location", to); self.send_header("Content-Length", "0"); self.end_headers()
+
+    def _user(self):
+        return auth.user_for(self.headers.get("Cookie"))
+
+    def _body_json(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n <= 0 or n > 4096:
+            raise ValueError("bad request")
+        d = json.loads(self.rfile.read(n))
+        return str(d.get("username", "")).strip(), str(d.get("password", ""))
+
     def do_GET(self):
-        u = urlparse(self.path)
-        if u.path in ("/", "/index.html"):
-            self._send(200, PAGE, "text/html; charset=utf-8")
-        elif u.path == "/api/models":
-            self._send(200, json.dumps(model_list()))
-        else:
-            self._send(404, json.dumps({"error": "not found"}))
+        path = urlparse(self.path).path
+        if path == "/logo":
+            f = logo_file()
+            if not f:
+                return self._json(404, {"error": "no logo"})
+            return self._send(200, f.read_bytes(), LOGO_TYPES[f.suffix.lower()],
+                              headers=[("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'"),
+                                       ("Cache-Control", "max-age=300")])
+        if path == "/login":
+            return self._redirect("/") if self._user() else self._send(200, LOGIN_PAGE, "text/html; charset=utf-8")
+        if path == "/api/auth-state":
+            first = not auth.has_users()
+            return self._json(200, {"setup": first and self.client_address[0] in LOCAL,
+                                    "blocked": first and self.client_address[0] not in LOCAL})
+        user = self._user()
+        if path in ("/", "/index.html"):
+            return self._send(200, PAGE, "text/html; charset=utf-8") if user else self._redirect("/login")
+        if path == "/pipeline":
+            return self._send(200, PIPE_PAGE, "text/html; charset=utf-8") if user else self._redirect("/login")
+        if not user:
+            return self._json(401, {"error": "sign in first"})
+        if path == "/api/me":
+            return self._json(200, {"user": user, "model": model_info()})
+        if path == "/api/status":
+            return self._json(200, {"ready": qwen_ready(), "training": trainer.running()})
+        if path == "/api/pipeline":
+            return self._json(200, {"model": model_info(), "versions": trainer.versions(), "fault_data": FAULT_DATA,
+                                    "gate_data": GATE_DATA, "low_conf": deploy.LOW_CONF, "check_n": len(trainer._check_set()),
+                                    "training": trainer.status(), "classes": trainer.NICE})
+        if path == "/api/train/status":
+            return self._json(200, trainer.status())
+        if path == "/api/deployments":
+            return self._json(200, {"deployments": deploy.list_public(), "now": time.time()})
+        if path == "/api/email-sender":
+            return self._json(200, {"address": deploy.sender_address()})
+        if path == "/api/deployments/thumb":
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                data = deploy.thumb(q.get("id", [""])[0], q.get("path", [""])[0])
+            except (ValueError, OSError):
+                return self._json(404, {"error": "not found"})
+            return self._send(200, data, "image/jpeg", headers=[("Cache-Control", "private, max-age=600")])
+        if path == "/api/fs":
+            try:
+                return self._json(200, list_dir(parse_qs(urlparse(self.path).query).get("path", [""])[0]))
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+        self._json(404, {"error": "not found"})
+
+    def _jbody(self, limit=65536):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n <= 0 or n > limit:
+            raise ValueError("bad request")
+        d = json.loads(self.rfile.read(n))
+        if not isinstance(d, dict):
+            raise ValueError("bad request")
+        return d
+
+    def _deploy_post(self, path, user):
+        b = self._jbody()
+        if path == "/api/fs/mkdir":
+            parent, name = Path(str(b.get("path", ""))), str(b.get("name", "")).strip()
+            if not parent.is_absolute() or not parent.is_dir():
+                raise ValueError("Open a folder first")
+            if not name or any(c in name for c in '<>:"/\\|?*') or name in (".", ".."):
+                raise ValueError("That folder name is not allowed")
+            (parent / name).mkdir(exist_ok=True)
+            return self._json(200, {"path": str(parent / name)})
+        if path == "/api/deploy/check":
+            errs, info = deploy.check_folders(str(b.get("input", "")), str(b.get("output", "")), bool(b.get("recursive", True)))
+            return self._json(200, {"errors": errs, **info})
+        if path == "/api/deploy/test-notify":
+            return self._json(200, {"results": deploy.test_notify(b.get("config") or {}, b.get("id"))})
+        if path == "/api/deployments":
+            return self._json(200, {"deployment": deploy.create(b, user)})
+        if path == "/api/deployments/action":
+            dep_id, act = str(b.get("id", "")), b.get("action")
+            d = deploy.get(dep_id)
+            if not d:
+                return self._json(404, {"error": "No such deployment"})
+            if act == "run":
+                if not d["status"].get("running"):
+                    deploy.start_manual(dep_id)
+            elif act in ("pause", "resume"):
+                deploy.set_active(dep_id, act == "resume")
+            elif act == "delete":
+                deploy.delete(dep_id)
+            elif act in ("open", "report"):  # opens on the computer running the server
+                if self.client_address[0] not in LOCAL:
+                    raise ValueError("Folders can only be opened on the server computer")
+                s = d["status"].get("last_summary") or {}
+                target = (s.get("reports") or [None])[0] if act == "report" else d["output"]
+                if not target or not Path(target).exists():
+                    raise ValueError("Nothing to open yet")
+                os.startfile(target)
+            else:
+                raise ValueError("Unknown action")
+            return self._json(200, {"ok": True})
+        return self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        u = urlparse(self.path)
+        path = urlparse(self.path).path
         try:
-            if u.path == "/api/evaluate":
-                return self._send(200, json.dumps(evaluate(visible_keys())))
-            if u.path not in ("/api/predict", "/predict"):
-                return self._send(404, json.dumps({"error": "not found"}))
-            key = parse_qs(u.query).get("model", ["v4"])[0]
-            keys = visible_keys() if key == "all" else [key]
-            if any(k not in REGISTRY or REGISTRY[k].get("hidden") for k in keys):
-                return self._send(400, json.dumps({"error": "unknown model"}))
+            if path == "/api/login":
+                name, pw = self._body_json()
+                ok, msg = auth.check(name, pw, self.client_address[0])
+                if not ok:
+                    return self._json(401, {"error": msg})
+                return self._json(200, {"ok": True}, headers=[("Set-Cookie", auth.set_cookie(auth.new_session(name)))])
+            if path == "/api/setup":  # first account only, and only from this computer
+                if auth.has_users() or self.client_address[0] not in LOCAL:
+                    return self._json(403, {"error": "Accounts already exist. Sign in instead."})
+                name, pw = self._body_json()
+                auth.set_user(name, pw)
+                return self._json(200, {"ok": True}, headers=[("Set-Cookie", auth.set_cookie(auth.new_session(name)))])
+            if path == "/api/logout":
+                auth.end_session(self.headers.get("Cookie"))
+                return self._json(200, {"ok": True}, headers=[("Set-Cookie", auth.clear_cookie())])
+            user = self._user()
+            if not user:
+                return self._json(401, {"error": "sign in first"})
+            if path.startswith(("/api/deploy", "/api/fs")):
+                return self._deploy_post(path, user)
+            if path.startswith("/api/train/"):
+                b = self._jbody()
+                if path == "/api/train/scan":
+                    sc = trainer.scan(str(b.get("folder", "")))
+                    sc["estimate_min"] = {str(e): {str(ib): trainer.estimate_minutes(sc["total"], ib, e) for ib in (True, False)} for e in (1, 2)}
+                    return self._json(200, sc)
+                if path == "/api/train/start":
+                    return self._json(200, trainer.start(str(b.get("folder", "")), bool(b.get("include_base", True)),
+                                                         b.get("epochs", 2), user))
+                if path == "/api/train/cancel":
+                    trainer.cancel(); return self._json(200, {"ok": True})
+                if path == "/api/train/activate":
+                    trainer.activate(str(b.get("version", ""))); return self._json(200, {"ok": True})
+                return self._json(404, {"error": "not found"})
+            if path != "/api/predict":
+                return self._json(404, {"error": "not found"})
             n = int(self.headers.get("Content-Length", "0"))
             if n <= 0 or n > MAX_BYTES:
-                return self._send(413, json.dumps({"error": "file empty or over 30 MB"}))
+                return self._json(413, {"error": "file empty or over 30 MB"})
             img = Image.open(io.BytesIO(self.rfile.read(n))).convert("RGB")
-            results = []
-            for k in keys:
-                try:
-                    probs, why, tp = predict(k, img, want_reason=len(keys) == 1)
-                except Exception as e:
-                    results.append({"key": k, "label": REGISTRY[k]["label"], "error": str(e)[:160]}); continue
-                results.append({"key": k, "label": REGISTRY[k]["label"], "probs": probs, "tower_p": tp,
-                                "reason": REASONS[probs[0]["cls"]], "model_reason": why})
-            self._send(200, json.dumps({"results": results}))
+            probs, why, tp = predict(img, want_reason=True)
+            self._json(200, {"probs": probs, "tower_p": tp, "reason": REASONS[probs[0]["cls"]], "model_reason": why})
+        except ValueError as e:
+            self._json(400, {"error": str(e)[:600]})
         except Exception as e:
-            self._send(400, json.dumps({"error": str(e)[:200]}))
+            self._json(500, {"error": str(e)[:200]})
 
     def log_message(self, *a):
         pass
 
 
 if __name__ == "__main__":
-    _load("v4")  # newest model ready immediately; the others load on first use
-    print("Tower fault check running at http://127.0.0.1:8765  (Ctrl+C to stop)", flush=True)
+    def warm():
+        try:
+            ensure_qwen(); print("Qwen model ready", flush=True)
+        except Exception as e:
+            print("Qwen worker problem:", e, flush=True)
+    threading.Thread(target=warm, daemon=True).start()  # load Qwen in the background so the first photo is fast
+    trainer.configure(stop_qwen, start_qwen_bg)
+    deploy.start(predict, qwen_ready)  # scheduled folder checks
+    print("Sandbox running at http://127.0.0.1:8765  (Ctrl+C to stop)", flush=True)
     ThreadingHTTPServer(("127.0.0.1", 8765), H).serve_forever()
