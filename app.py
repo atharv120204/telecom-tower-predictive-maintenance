@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 BASE = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE))  # python -I leaves the script folder off the path
@@ -17,6 +17,7 @@ import auth
 import deploy
 import trainer
 import pipeline_page
+import fixit  # TRIAL FEATURE "Fix it" + fault boxes (2026-11-24); revert_fixit.py removes it
 STATIC = BASE / "static"
 MAX_BYTES = 30 * 1024 * 1024
 LOGO_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -133,14 +134,16 @@ def start_qwen_bg():
     threading.Thread(target=go, daemon=True).start()
 
 
-def qwen_predict(mode, img, want_reason):
+def qwen_predict(mode, img, want_reason, cls=""):
     import urllib.request, urllib.error
+    from urllib.parse import quote
     if trainer.running():
         raise RuntimeError("A new model version is training, so photos can't be checked right now. "
                            "Follow its progress on the Pipeline page.")
     ensure_qwen()
     buf = io.BytesIO(); img.save(buf, "JPEG", quality=92)
-    req = urllib.request.Request(f"{QWEN_URL}/predict?mode={mode}&reason={int(want_reason)}", data=buf.getvalue(), method="POST")
+    req = urllib.request.Request(f"{QWEN_URL}/predict?mode={mode}&reason={int(want_reason)}&cls={quote(cls)}",
+                                 data=buf.getvalue(), method="POST")
     try:
         d = json.loads(urllib.request.urlopen(req, timeout=180).read())
     except urllib.error.HTTPError as e:
@@ -150,7 +153,7 @@ def qwen_predict(mode, img, want_reason):
     return d
 
 
-def predict(img, want_reason=False):
+def model_predict(img, want_reason=False):
     """Tower check first, then the fault model.
     Returns (probs sorted high to low [{"cls", "p"}], model-written reason or "", tower probability).
     probs is [{"cls": "no_tower", ...}] when the tower check says there is no telecom tower."""
@@ -159,6 +162,47 @@ def predict(img, want_reason=False):
         return [{"cls": "no_tower", "p": 1 - tp}], "", tp
     d = qwen_predict("tuned", img, want_reason)
     return d["probs"], d.get("reason", ""), tp
+
+
+def check(img, want_reason=False):
+    """The model's verdict plus the most alike photo the user corrected ("fix", TRIAL FEATURE).
+    "final" is the verdict to show: the fix when the photo is at least fixit.APPLY alike, else the model's."""
+    probs, why, tp = model_predict(img, want_reason)
+    out = {"probs": probs, "tower_p": tp, "model_reason": why, "final": probs[0]["cls"]}
+    try:
+        fx = fixit.match(img)
+    except Exception as e:  # the fix memory must never stop a photo from being checked
+        print("fix memory problem:", e, flush=True); fx = None
+    if fx:
+        out["fix"] = fx
+        if fx["applied"]:
+            out["final"] = fx["label"]
+    return out
+
+
+def predict(img, want_reason=False):
+    """Used by deployments and predict.py: same shape as model_predict, with a matching fix taking over."""
+    d = check(img, want_reason)
+    fx = d.get("fix")
+    if not (fx and fx["applied"]):
+        return d["probs"], d["model_reason"], d["tower_p"]
+    note = (f"Set by a fix: this photo matches \"{fx['name']}\" that {fx['by']} corrected to {fx['label_name']} "
+            f"({round(fx['sim'] * 100)}% alike). The model said {fixit.NICE.get(d['probs'][0]['cls'], '')} "
+            f"{round(d['probs'][0]['p'] * 100)}%.")
+    return [{"cls": fx["label"], "p": 1.0}], note, d["tower_p"]
+
+
+def locate(img, cls):
+    """Boxes around the fault (0-1000 coordinates), TRIAL FEATURE. An outline the user drew for this photo (or a
+    near-identical one) wins; otherwise the model's boxes ("model"), or its part-by-part search ("search")."""
+    try:
+        sp = fixit.spot_match(img, cls)
+    except Exception as e:  # the outline memory must never stop the model from outlining
+        print("outline memory problem:", e, flush=True); sp = None
+    if sp:
+        return {"boxes": sp["boxes"], "dropped": 0, "source": "yours", "spot": sp}
+    d = qwen_predict("locate", img, False, cls)
+    return {"boxes": d["boxes"], "dropped": d.get("dropped", 0), "source": d.get("source", "model")}
 
 
 def classify(img):  # used by predict.py
@@ -289,6 +333,22 @@ PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name
 .sandbox{margin:30px 0 12px;padding-top:24px;border-top:1px solid var(--line)}
 .sandbox h1{font-size:24px;margin:0 0 2px}.sandbox p{margin:0;color:var(--muted);font-size:14.5px}
 .top .spacer{flex:1}
+/* TRIAL FEATURE: Fix it + fault outline */
+.acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 0}.acts button{padding:6px 12px;font-size:13.5px}
+.fixbox{margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--sunk)}
+.fixbox b{display:block;font-size:13.5px;margin:0 0 8px}.fixbox .fx-o{display:flex;flex-wrap:wrap;gap:6px}
+.fixbox .fx-o button{padding:6px 11px;font-size:13.5px}
+.chip.fix{color:var(--accent);background:var(--accent-soft)}
+.fixnote{font-size:14px;margin:4px 0 6px;padding:8px 10px;border-radius:8px;border:1px solid var(--accent);background:var(--accent-soft)}
+.nearnote{font-size:13.5px;margin:4px 0 6px;color:var(--muted)}
+.area{font-size:13px;color:var(--muted);margin:8px 0 0;display:flex;align-items:center;gap:6px}
+.area i{display:inline-block;width:14px;height:10px;border:2px solid #ffd400;outline:1px solid #000;flex:none}
+.area-acts{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 0}.area-acts button{padding:5px 11px;font-size:13px}
+.lb-stage{position:relative;line-height:0;flex:none}
+#lbd{position:absolute;inset:0;pointer-events:none}
+.lb.drawing #lbd{pointer-events:auto;cursor:crosshair;touch-action:none}
+#lbd b{position:absolute;border:3px solid #ffd400;box-shadow:0 0 0 2px rgba(0,0,0,.75);background:rgba(255,212,0,.12)}
+.lb .primary{background:#ffd400;border-color:#ffd400;color:#111}.lb .primary:disabled{opacity:.45;cursor:default}
 .who{font-size:13.5px;color:var(--muted);white-space:nowrap}
 .status{font-size:12.5px;padding:3px 10px;border-radius:99px;background:var(--sunk);color:var(--muted);white-space:nowrap}
 .status.ready{color:var(--ok)}.status.ready::before{content:"\25CF  "}
@@ -325,7 +385,8 @@ background:rgba(0,0,0,.6);color:#fff;opacity:0;transition:opacity .15s}
 dialog.lb{border:0;padding:0;background:transparent;max-width:100vw;max-height:100vh;width:100vw;height:100vh;color:#fff}
 dialog.lb::backdrop{background:rgba(6,8,12,.96)}
 dialog.lb[open]{display:flex;flex-direction:column}
-.lb-top{display:flex;align-items:center;gap:12px;padding:12px 16px}
+.lb-top{display:flex;align-items:center;gap:12px;padding:12px 16px}.lb-top button,#lbc{flex:none;white-space:nowrap}
+@media (max-width:640px){.lb-top{flex-wrap:wrap;gap:8px}.lb-top .t{flex-basis:100%}}
 .lb-top .t{flex:1;min-width:0}.lb-top .t b{display:block;font-size:16px}.lb-top .t span{display:block;font-size:13px;color:#c9ced8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lb button{background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.2);color:#fff}
 .lb-main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:10px;padding:0 12px 16px}
@@ -433,8 +494,10 @@ svg.ic{width:15px;height:15px;fill:var(--warn);flex:none}
  <div id="out"><p class="empty">Results appear here.</p></div>
 </main>
 <dialog class="lb" id="lb" aria-label="Photo viewer"><div class="lb-top"><div class="t"><b id="lbv"></b><span id="lbn"></span></div>
- <span id="lbc" style="font-size:13px;color:#c9ced8"></span><button type="button" id="lbx" aria-label="Close">Close</button></div>
- <div class="lb-main"><button type="button" class="lb-nav prev" id="lbp" aria-label="Previous photo">&#8249;</button><img id="lbi" alt="">
+ <span id="lbc" style="font-size:13px;color:#c9ced8"></span><button type="button" id="lbo" hidden>Hide outline</button>
+ <button type="button" id="lbdr" hidden>Draw the fault area</button><button type="button" id="lbu" hidden>Undo last box</button><button type="button" class="primary" id="lbsv" hidden disabled>Save outline</button>
+ <button type="button" id="lbx" aria-label="Close">Close</button></div>
+ <div class="lb-main"><button type="button" class="lb-nav prev" id="lbp" aria-label="Previous photo">&#8249;</button><div class="lb-stage"><img id="lbi" alt=""><div id="lbd"></div></div>
  <button type="button" class="lb-nav next" id="lbnx" aria-label="Next photo">&#8250;</button></div></dialog>
 <dialog class="wiz" id="wiz" aria-labelledby="wtitle">
  <div class="whead"><h2><span id="wtitle">Deploy the model</span><button class="wx" id="wclose" type="button" aria-label="Close">&times;</button></h2><ol class="wsteps" id="wsteps"></ol></div>
@@ -445,6 +508,7 @@ svg.ic{width:15px;height:15px;fill:var(--warn);flex:none}
 const $=id=>document.getElementById(id);
 const NICE={no_tower:'No telecom tower found',clean:'Clean',coating_peeling:'Coating peeling',rust_corrosion:'Rust / corrosion',fire:'Fire',structural_failure:'Structural failure'};
 let items=[];
+const REASONS=""" + json.dumps(REASONS) + r""";
 const pct=p=>Math.round(p*100)+'%';
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 async function api(url,opt){const r=await fetch(url,opt);if(r.status===401){location.replace('/login');throw new Error('Signed out')}return r}
@@ -471,33 +535,152 @@ function add(files){const fresh=[...files].filter(f=>f.type.startsWith('image/')
  if(!items.length)$('out').innerHTML='';
  for(const f of fresh){const it={file:f,url:URL.createObjectURL(f),el:document.createElement('div')};it.el.className='card';items.unshift(it);$('out').prepend(it.el);run(it)}
  count()}
+// TRIAL FEATURE (2026-11-24): "Wrong? Fix it" + fault outline. revert_fixit.py restores the page without it.
+const FAULTS=['coating_peeling','rust_corrosion','fire','structural_failure'];
+const FIX_OPTS=['clean','coating_peeling','rust_corrosion','fire','structural_failure','no_tower'];
+const FIXNAME={...NICE,no_tower:'No telecom tower'};
+const modelTop=r=>r.probs[0].cls;
+const fin=it=>it.myFix?it.myFix.label:it.res.final;
 async function run(it){
  it.el.innerHTML=shot(it)+'<div><div class="name"></div><div class="verdict muted">'+SPIN+'Checking...</div></div>';
  it.el.querySelector('.name').textContent=it.file.name;
  try{const r=await api('/api/predict',{method:'POST',body:it.file});const d=await r.json();if(d.error)throw new Error(d.error);
-  it.res=d;it.el.innerHTML=shot(it)+'<div><div class="name"></div>'+resultHTML(d)+'</div>';
-  it.el.querySelector('.name').textContent=it.file.name;
+  it.res=d;render(it);area(it);
  }catch(e){it.el.querySelector('.verdict').innerHTML='<span class="err">Could not check this image: '+esc(e.message)+'</span>'}}
-const shot=it=>'<button type="button" class="shot" aria-label="View '+esc(it.file.name)+' larger"><img src="'+it.url+'" alt=""></button>';
-function verdictText(r){if(!r)return 'Checking...';const t=r.probs[0];return t.cls==='no_tower'?'No telecom tower found':NICE[t.cls]+' '+pct(t.p)}
-let lbAt=0;
-function lbShow(i){if(!items.length)return;lbAt=(i+items.length)%items.length;const it=items[lbAt];
- $('lbi').src=it.url;$('lbi').alt=it.file.name;$('lbv').textContent=verdictText(it.res);$('lbn').textContent=it.file.name;
+function render(it){if(!it.res)return;it.el.innerHTML=shot(it)+'<div><div class="name"></div>'+resultHTML(it)+'</div>';it.el.querySelector('.name').textContent=it.file.name}
+const outlined=it=>it.res&&it.box&&it.box.state==='done'&&FAULTS.includes(fin(it));
+const shot=it=>'<button type="button" class="shot" aria-label="View '+esc(it.file.name)+' larger"><img src="'+(outlined(it)?it.box.url:it.url)+'" alt=""></button>';
+function verdictText(it){const r=it.res;if(!r)return 'Checking...';const f=fin(it);
+ if(it.myFix)return FIXNAME[f]+' (your fix)';if(r.fix&&r.fix.applied)return FIXNAME[f]+' (from your fix)';
+ const t=r.probs[0];return t.cls==='no_tower'?'No telecom tower found':NICE[t.cls]+' '+pct(t.p)}
+let lbAt=0,lbOut=true;
+function lbShow(i){if(!items.length)return;drawEnd();lbAt=(i+items.length)%items.length;const it=items[lbAt],ob=outlined(it);
+ $('lbdr').hidden=!(it.res&&it.box&&it.box.state!=='loading'&&FAULTS.includes(fin(it)));
+ $('lbdr').textContent=it.box&&it.box.source==='yours'?'Redraw outline':it.box&&it.box.state==='done'?'Wrong spot? Draw it':'Draw the fault area';
+ $('lbi').src=ob&&lbOut?it.box.url:it.url;$('lbi').alt=it.file.name;$('lbv').textContent=verdictText(it);$('lbn').textContent=it.file.name;
+ $('lbo').hidden=!ob;$('lbo').textContent=lbOut?'Hide outline':'Show outline';
  $('lbc').textContent=items.length>1?(lbAt+1)+' of '+items.length:'';$('lbp').hidden=$('lbnx').hidden=items.length<2;
- if(!$('lb').open)$('lb').showModal()}
+ if(!$('lb').open)$('lb').showModal();lbFit()}
+$('lbo').onclick=()=>{lbOut=!lbOut;lbShow(lbAt)};
+function outline(url,bx){return new Promise((ok,no)=>{const im=new Image();im.onerror=no;im.onload=()=>{
+ const s=Math.min(1,1600/Math.max(im.naturalWidth,im.naturalHeight)),c=document.createElement('canvas');
+ c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);const g=c.getContext('2d');g.drawImage(im,0,0,c.width,c.height);
+ const lw=Math.max(3,Math.round(c.width/220));
+ for(const b of bx){const x=b[0]/1000*c.width,y=b[1]/1000*c.height,w=(b[2]-b[0])/1000*c.width,h=(b[3]-b[1])/1000*c.height;
+  g.lineWidth=lw+3;g.strokeStyle='rgba(0,0,0,.8)';g.strokeRect(x,y,w,h);g.lineWidth=lw;g.strokeStyle='#ffd400';g.strokeRect(x,y,w,h)}
+ c.toBlob(bl=>bl?ok(URL.createObjectURL(bl)):no(new Error('could not draw')),'image/jpeg',.9)};im.src=url})}
+async function area(it,force){const c=fin(it);
+ if(!FAULTS.includes(c)){if(it.box){it.box=null;render(it)}return}
+ if(!force&&it.box&&it.box.cls===c)return;
+ const b={cls:c,state:'loading'};it.box=b;render(it);
+ try{const r=await api('/api/locate?cls='+c,{method:'POST',body:it.file});const d=await r.json();if(d.error)throw new Error(d.error);
+  if(it.box!==b)return;
+  b.dropped=d.dropped||0;b.source=d.source||'model';b.spot=d.spot||null;
+  const all=d.boxes||[],part=b.source==='yours'?all:all.filter(x=>(x[2]-x[0])*(x[3]-x[1])<900000);
+  if(!all.length)b.state='none';else if(!part.length)b.state='whole';else{b.boxes=part;b.url=await outline(it.url,part);b.state='done'}
+ }catch(e){if(it.box!==b)return;b.state='error';b.err=e.message}
+ render(it);if($('lb').open&&items[lbAt]===it&&!drawing)lbShow(lbAt)}
+const drawBtn=t=>'<button type="button" data-act="draw">'+t+'</button>';
+function areaHTML(it){const b=it.box;if(!b||!FAULTS.includes(fin(it)))return '';
+ if(b.state==='loading')return '<div class="area">'+SPIN+'Finding where the fault is...</div>';
+ if(b.state==='done'&&b.source==='yours')return '<div class="area"><i></i>Your outline'+(b.spot&&b.spot.name&&b.spot.name!==it.file.name?' (drawn on "'+esc(b.spot.name)+'", which looks the same)':'')
+  +'. Photos that look the same get it too, and it is saved for the next training run.</div><div class="area-acts">'+drawBtn('Redraw')+'<button type="button" data-act="unspot">Remove my outline</button></div>';
+ const wrong='<div class="area-acts">'+drawBtn('Wrong spot? Draw it')+'</div>';
+ if(b.state==='done')return '<div class="area"><i></i>'+(b.source==='search'?'Fault area found by checking the photo part by part':'Fault area outlined on the photo')+' (click the photo to see it larger)</div>'+wrong;
+ if(b.state==='whole')return '<div class="area">The fault covers most of the photo, so no outline is drawn.</div>'+wrong;
+ if(b.state==='none')return '<div class="area">The model could not find where the fault is. Show it where, and it will remember for this photo and learn from it in the next training run.</div><div class="area-acts">'+drawBtn('Draw the fault area')+'</div>';
+ return '<div class="area">Could not find the fault area: '+esc(b.err||'')+'</div><div class="area-acts">'+drawBtn('Draw it yourself')+'</div>'}
+// Drawing the fault area by hand (2026-11-24): drag boxes on the photo in the viewer; saved with /api/fix/spot.
+let drawing=null;
+// Size the viewer photo to fill the free space (small photos are enlarged, so boxes are easy to draw); width and
+// height keep the photo's shape, so the drawing layer lines up with the picture exactly.
+function lbFit(){const im=$('lbi'),m=document.querySelector('.lb-main');if(!im.naturalWidth||!m)return;
+ const navs=[$('lbp'),$('lbnx')].filter(x=>!x.hidden&&getComputedStyle(x).position!=='fixed').reduce((s,x)=>s+x.offsetWidth+10,0);
+ const aw=Math.max(100,m.clientWidth-24-navs),ah=Math.max(100,m.clientHeight-16),s=Math.min(aw/im.naturalWidth,ah/im.naturalHeight,4);
+ im.style.maxWidth=im.style.maxHeight='none';im.style.width=Math.round(im.naturalWidth*s)+'px';im.style.height=Math.round(im.naturalHeight*s)+'px'}
+$('lbi').addEventListener('load',lbFit);addEventListener('resize',()=>{if($('lb').open)lbFit()});
+function drawOpen(i){const it=items[i];if(!it||!FAULTS.includes(fin(it)))return;lbAt=i;drawing={it,boxes:[],cur:null};
+ $('lb').classList.add('drawing');$('lbi').src=it.url;$('lbi').alt=it.file.name;
+ $('lbv').textContent='Draw where the '+NICE[fin(it)].toLowerCase()+' is';
+ $('lbn').textContent='Drag a box around each place that shows it (up to 4), then Save outline. '+it.file.name;
+ $('lbo').hidden=$('lbdr').hidden=$('lbp').hidden=$('lbnx').hidden=true;$('lbc').textContent='';
+ $('lbu').hidden=$('lbsv').hidden=false;$('lbx').textContent='Cancel';drawPaint();if(!$('lb').open)$('lb').showModal();lbFit()}
+function drawEnd(){if(!drawing)return;drawing=null;$('lb').classList.remove('drawing');$('lbd').innerHTML='';
+ $('lbu').hidden=$('lbsv').hidden=true;$('lbx').textContent='Close'}
+function drawPaint(){if(!drawing)return;const all=drawing.boxes.concat(drawing.cur?[drawing.cur]:[]);
+ $('lbd').innerHTML=all.map(b=>'<b style="left:'+b[0]/10+'%;top:'+b[1]/10+'%;width:'+(b[2]-b[0])/10+'%;height:'+(b[3]-b[1])/10+'%"></b>').join('');
+ $('lbu').disabled=!drawing.boxes.length;$('lbsv').disabled=!drawing.boxes.length}
+function drawAt(e){const r=$('lbd').getBoundingClientRect();
+ return [Math.round(Math.min(1000,Math.max(0,(e.clientX-r.left)/r.width*1000))),Math.round(Math.min(1000,Math.max(0,(e.clientY-r.top)/r.height*1000)))]}
+$('lbd').addEventListener('pointerdown',e=>{if(!drawing||drawing.boxes.length>=4)return;e.preventDefault();$('lbd').setPointerCapture(e.pointerId);
+ const [x,y]=drawAt(e);drawing.start=[x,y];drawing.cur=[x,y,x,y];drawPaint()});
+$('lbd').addEventListener('pointermove',e=>{if(!drawing||!drawing.cur)return;const [x,y]=drawAt(e),[sx,sy]=drawing.start;
+ drawing.cur=[Math.min(sx,x),Math.min(sy,y),Math.max(sx,x),Math.max(sy,y)];drawPaint()});
+$('lbd').addEventListener('pointerup',()=>{if(!drawing||!drawing.cur)return;const c=drawing.cur;drawing.cur=null;
+ if(c[2]-c[0]>=15&&c[3]-c[1]>=15)drawing.boxes.push(c);else toast('Drag to draw a box around the fault.');
+ if(drawing.boxes.length>=4)toast('That is the most boxes for one photo. Save, or undo one.');drawPaint()});
+$('lbu').onclick=()=>{if(drawing){drawing.boxes.pop();drawPaint()}};
+$('lbdr').onclick=()=>drawOpen(lbAt);
+$('lbsv').onclick=async()=>{if(!drawing||!drawing.boxes.length)return;const it=drawing.it,c=fin(it),bx=drawing.boxes.slice();
+ $('lbsv').disabled=true;$('lbsv').innerHTML=SPIN+'Saving...';
+ try{const r=await api('/api/fix/spot?cls='+c+'&name='+encodeURIComponent(it.file.name)+'&boxes='+encodeURIComponent(JSON.stringify(bx)),{method:'POST',body:it.file});
+  const d=await r.json();if(d.error)throw new Error(d.error);
+  it.box={cls:c,state:'done',source:'yours',spot:d.spot,boxes:d.spot.boxes,url:await outline(it.url,d.spot.boxes)};
+  drawEnd();lbOut=true;render(it);lbShow(items.indexOf(it));
+  for(const o of items)if(o!==it&&o.res&&fin(o)===c)area(o,true);
+  toast('Outline saved. This photo and ones that look the same will use it, and it is added to the training photos.')
+ }catch(err){toast('Could not save the outline: '+err.message)}
+ finally{$('lbsv').textContent='Save outline';if(drawing)drawPaint()}};
+$('lb').addEventListener('close',drawEnd);
+async function rematch(except){let n=0;
+ for(const o of items){if(o===except||!o.res||o.myFix)continue;
+  try{const d=await (await api('/api/fix/match',{method:'POST',body:o.file})).json();if(d.error)continue;
+   const before=o.res.final;o.res.fix=d.fix||undefined;o.res.final=d.fix&&d.fix.applied?d.fix.label:modelTop(o.res);
+   if(o.res.final!==before&&o.res.fix&&o.res.fix.applied)n++;render(o);area(o)}catch(e){}}
+ return n}
+$('out').addEventListener('click',async e=>{const b=e.target.closest('button[data-act]');if(!b)return;const it=items.find(x=>x.el.contains(b));if(!it)return;
+ const a=b.dataset.act;
+ if(a==='fix'){it.fixing=!it.fixing;render(it);return}
+ if(a==='draw'){drawOpen(items.indexOf(it));return}
+ if(a==='unspot'){b.disabled=true;const sid=it.box.spot.id;try{const d=await post('/api/fix/spot/undo',{id:sid});if(d.error)throw new Error(d.error);
+  toast('Your outline was removed, and its photos were taken out of the training folder.');area(it,true);
+  for(const o of items)if(o!==it&&o.box&&o.box.source==='yours'&&o.box.spot&&o.box.spot.id===sid)area(o,true)}
+  catch(err){b.disabled=false;toast('Could not remove the outline: '+err.message)}return}
+ if(a==='pick'){it.el.querySelectorAll('.fixbox button').forEach(x=>x.disabled=true);b.innerHTML=SPIN+esc(b.textContent);
+  try{const r=await api('/api/fix?label='+b.dataset.v+'&model='+encodeURIComponent(modelTop(it.res))+'&name='+encodeURIComponent(it.file.name),{method:'POST',body:it.file});
+   const d=await r.json();if(d.error)throw new Error(d.error);
+   it.myFix=d.fix;it.fixing=false;render(it);area(it);const n=await rematch(it);
+   toast('Fix saved. '+(n?n+' other photo'+(n>1?'s':'')+' here now get'+(n>1?'':'s')+' this verdict too.':'Photos that look like this one will now get '+FIXNAME[d.fix.label]+'.'))
+  }catch(err){toast('Could not save the fix: '+err.message);render(it)}return}
+ if(a==='undo'){b.disabled=true;try{const d=await post('/api/fix/undo',{id:it.myFix.id});if(d.error)throw new Error(d.error);
+  it.myFix=null;await rematch(null);area(it);toast('Fix removed.')}catch(err){b.disabled=false;toast('Could not undo the fix: '+err.message)}}});
 $('out').addEventListener('click',e=>{const b=e.target.closest('.shot');if(!b)return;const i=items.findIndex(x=>x.el.contains(b));if(i>=0)lbShow(i)});
 $('lbx').onclick=()=>$('lb').close();$('lbp').onclick=()=>lbShow(lbAt-1);$('lbnx').onclick=()=>lbShow(lbAt+1);
 $('lb').addEventListener('click',e=>{if(e.target.id==='lb'||e.target.classList.contains('lb-main'))$('lb').close()});
-$('lb').addEventListener('keydown',e=>{if(e.key==='ArrowLeft')lbShow(lbAt-1);else if(e.key==='ArrowRight')lbShow(lbAt+1)});
-function resultHTML(r){const top=r.probs[0],clean=top.cls==='clean';
- if(top.cls==='no_tower')return '<div class="verdict v-none">No telecom tower found</div>'
-  +'<div class="why">'+esc(r.reason)+'</div><div class="seen">Tower check: '+pct(r.tower_p)+' chance of a telecom tower (needs 50%).</div>';
- return '<div class="verdict '+(clean?'v-clean':'v-fault')+'">'+NICE[top.cls]+' '+pct(top.p)
-  +(top.p<0.6?'<span class="chip warn">low confidence, check manually</span>':'')+'</div>'
-  +'<div class="gate">&#10003; Telecom tower found ('+pct(r.tower_p)+')</div>'
-  +(r.model_reason?'<div class="seen"><b>What the model sees:</b> '+esc(r.model_reason)+'</div>':'')
-  +'<div class="why">'+esc(r.reason)+'</div><div class="bars">'
-  +r.probs.map(x=>'<span>'+NICE[x.cls]+'</span><div class="track"><div class="fill" style="width:'+(x.p*100).toFixed(1)+'%"></div></div><span>'+pct(x.p)+'</span>').join('')+'</div>'}
+$('lb').addEventListener('keydown',e=>{if(drawing)return;if(e.key==='ArrowLeft')lbShow(lbAt-1);else if(e.key==='ArrowRight')lbShow(lbAt+1)});
+function resultHTML(it){const r=it.res,f=fin(it),top=r.probs[0],fx=r.fix,own=it.myFix,byFix=!!(own||(fx&&fx.applied));
+ const vc=f==='no_tower'?'v-none':f==='clean'?'v-clean':'v-fault';
+ const said=top.cls==='no_tower'?'no telecom tower':NICE[top.cls]+' '+pct(top.p);
+ let h;
+ if(own)h='<div class="verdict '+vc+'">'+FIXNAME[f]+'<span class="chip fix">Your fix</span></div>'
+  +'<div class="fixnote">You corrected this photo (the model said '+esc(said)+'). Photos that look like this one now get '+esc(FIXNAME[f])+'.</div>';
+ else if(byFix)h='<div class="verdict '+vc+'">'+FIXNAME[f]+'<span class="chip fix">From your fix</span></div>'
+  +'<div class="fixnote">Matches "'+esc(fx.name)+'", which '+esc(fx.by)+' corrected to '+esc(fx.label_name)+' ('+pct(fx.sim)+' alike). The model on its own said '+esc(said)+'.</div>';
+ else if(f==='no_tower')h='<div class="verdict v-none">No telecom tower found</div>';
+ else h='<div class="verdict '+vc+'">'+NICE[f]+' '+pct(top.p)+(top.p<0.6?'<span class="chip warn">low confidence, check manually</span>':'')+'</div>';
+ if(!own&&fx&&!fx.applied)h+='<div class="nearnote">Looks a bit like "'+esc(fx.name)+'", corrected to '+esc(fx.label_name)+' ('+pct(fx.sim)
+  +' alike). Not close enough to change the verdict, so the model\'s answer is shown.</div>';
+ h+=top.cls==='no_tower'?'<div class="seen">Tower check: '+pct(r.tower_p)+' chance of a telecom tower (needs 50%).</div>'
+  :'<div class="gate">&#10003; Telecom tower found ('+pct(r.tower_p)+')</div>';
+ if(r.model_reason)h+='<div class="seen"><b>'+(byFix?'What the model saw on its own:':'What the model sees:')+'</b> '+esc(r.model_reason)+'</div>';
+ h+='<div class="why">'+esc(REASONS[f])+'</div>';
+ if(top.cls!=='no_tower')h+=(byFix?'<div class="muted" style="font-size:12.5px;margin:0 0 4px">What the model said:</div>':'')+'<div class="bars">'
+  +r.probs.map(x=>'<span>'+NICE[x.cls]+'</span><div class="track"><div class="fill" style="width:'+(x.p*100).toFixed(1)+'%"></div></div><span>'+pct(x.p)+'</span>').join('')+'</div>';
+ h+=areaHTML(it);
+ h+='<div class="acts">'+(own?'<button type="button" data-act="undo">Undo my fix</button>':'<button type="button" data-act="fix">'+(it.fixing?'Cancel':'Wrong? Fix it')+'</button>')+'</div>';
+ if(it.fixing&&!own)h+='<div class="fixbox"><b>What does this photo really show?</b><div class="fx-o">'
+  +FIX_OPTS.filter(k=>k!==f).map(k=>'<button type="button" data-act="pick" data-v="'+k+'">'+FIXNAME[k]+'</button>').join('')+'</div></div>';
+ return h}
 
 // ================= Deploy =================
 const FOLD='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
@@ -791,13 +974,21 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/pipeline":
             return self._json(200, {"model": model_info(), "versions": trainer.versions(), "fault_data": FAULT_DATA,
                                     "gate_data": GATE_DATA, "low_conf": deploy.LOW_CONF, "check_n": len(trainer._check_set()),
-                                    "training": trainer.status(), "classes": trainer.NICE})
+                                    "training": trainer.status(), "classes": trainer.NICE, "fixes": fixit.summary()})
         if path == "/api/train/status":
             return self._json(200, trainer.status())
         if path == "/api/deployments":
             return self._json(200, {"deployments": deploy.list_public(), "now": time.time()})
         if path == "/api/email-sender":
             return self._json(200, {"address": deploy.sender_address()})
+        if path == "/api/fixes":  # TRIAL FEATURE
+            return self._json(200, fixit.summary())
+        if path == "/api/fixes/thumb":
+            try:
+                data = fixit.thumb(parse_qs(urlparse(self.path).query).get("id", [""])[0])
+            except (ValueError, OSError):
+                return self._json(404, {"error": "not found"})
+            return self._send(200, data, "image/jpeg", headers=[("Cache-Control", "private, max-age=600")])
         if path == "/api/deployments/thumb":
             q = parse_qs(urlparse(self.path).query)
             try:
@@ -900,14 +1091,36 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/train/activate":
                     trainer.activate(str(b.get("version", ""))); return self._json(200, {"ok": True})
                 return self._json(404, {"error": "not found"})
-            if path != "/api/predict":
+            if path == "/api/fix/undo":  # TRIAL FEATURE
+                fixit.remove(str(self._jbody().get("id", "")))
+                return self._json(200, {"ok": True, "total": fixit.count()})
+            if path == "/api/fix/spot/undo":
+                fixit.remove_spot(str(self._jbody().get("id", "")))
+                return self._json(200, {"ok": True})
+            if path not in ("/api/predict", "/api/fix", "/api/fix/match", "/api/locate", "/api/fix/spot"):
                 return self._json(404, {"error": "not found"})
             n = int(self.headers.get("Content-Length", "0"))
             if n <= 0 or n > MAX_BYTES:
                 return self._json(413, {"error": "file empty or over 30 MB"})
-            img = Image.open(io.BytesIO(self.rfile.read(n))).convert("RGB")
-            probs, why, tp = predict(img, want_reason=True)
-            self._json(200, {"probs": probs, "tower_p": tp, "reason": REASONS[probs[0]["cls"]], "model_reason": why})
+            img = ImageOps.exif_transpose(Image.open(io.BytesIO(self.rfile.read(n)))).convert("RGB")  # match how the browser shows it
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            if path == "/api/fix":
+                rec = fixit.add(img, q.get("label", ""), q.get("model", ""), user, q.get("name", ""))
+                return self._json(200, {"fix": rec, "total": fixit.count()})
+            if path == "/api/fix/match":
+                return self._json(200, {"fix": fixit.match(img)})
+            if path == "/api/locate":
+                return self._json(200, locate(img, q.get("cls", "")))
+            if path == "/api/fix/spot":
+                try:
+                    boxes = json.loads(q.get("boxes", ""))
+                except ValueError:
+                    raise ValueError("Bad boxes")
+                rec = fixit.add_spot(img, q.get("cls", ""), boxes, user, q.get("name", ""))
+                return self._json(200, {"spot": rec})
+            d = check(img, want_reason=True)
+            d["reason"] = REASONS[d["probs"][0]["cls"]]
+            self._json(200, d)
         except ValueError as e:
             self._json(400, {"error": str(e)[:600]})
         except Exception as e:

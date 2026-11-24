@@ -242,6 +242,7 @@ function formHTML(){return '<div class="panel"><ol class="steps">'
  +'<li>Put your photos in a folder with <b>one subfolder per verdict</b>. Name them like this (only the ones you have):<div class="fchips">'+CLASSES.map(k=>'<span class="fchip">'+FOLD+esc(FOLDER[k])+'</span>').join('')+'</div>'
  +'<span class="muted" style="font-size:13px">A deployment\'s output folder already has this layout. Move any photos the model sorted wrongly into the right folder, then pick it here. "No telecom tower" and "Needs manual review" are skipped.</span></li>'
  +'<li>Choose that folder, check what was found, and start.</li></ol>'
+ +fixesHTML()
  +'<label class="lbl2" for="tf">Training folder</label><div class="frow"><input id="tf" placeholder="Browse, or paste a folder path" spellcheck="false" autocomplete="off"><button type="button" id="tbrowse">Browse...</button></div>'
  +'<div class="scan" id="tscan"></div>'
  +'<label class="chk"><input type="checkbox" id="tbase"'+(T.include_base?' checked':'')+'><span>Also train on the original 525 photos (recommended)<small>Keeps what the model already knows. Without them it learns only from your photos and may get worse on everything else.</small></span></label>'
@@ -250,7 +251,18 @@ function formHTML(){return '<div class="panel"><ol class="steps">'
  +'<label class="opt"><input type="radio" name="tep" value="1"'+(T.epochs===1?' checked':'')+'><span><b>Quick</b><small>Half the time, usually a little less accurate.</small></span></label></div>'
  +'<div class="note">While it trains, the Sandbox and deployment checks pause, because training needs the whole graphics card. Due checks run as soon as it finishes.</div>'
  +'<div class="go"><button type="button" class="primary" id="tstart" disabled>Start training</button><span class="muted" id="test"></span></div><div class="err" id="terr" role="alert" style="margin-top:8px;font-size:13.5px"></div></div>'}
+// TRIAL FEATURE (2026-11-24): photos corrected with "Wrong? Fix it" in the Sandbox. revert_fixit.py removes this.
+function fixesHTML(){const f=P.fixes,sp=(f&&f.spot_photos)||0;if(!f||(!f.total&&!sp))return '<div class="note" style="margin-top:0">Tip: photos you correct with "Wrong? Fix it", and fault areas you draw with "Draw it", are collected in one folder you can train from here.</div>';
+ const tower=f.total-(f.by_class.no_tower||0)+sp,parts=[];
+ if(f.total)parts.push(f.total+' corrected photo'+(f.total===1?'':'s')+' ('+Object.entries(f.by_class).map(([k,n])=>esc(k==='no_tower'?'No telecom tower':((P.classes||{})[k]||k))+' '+n).join(', ')+')');
+ if(sp)parts.push(sp+' fault area'+(sp===1?'':'s')+' you drew');
+ return '<div class="note" style="margin-top:0"><b>'+tower+' fix'+(tower===1?'':'es')+' ready to train:</b> '+parts.join(' and ')+'. '
+  +'They already apply to photos that look almost the same; training a new version teaches them to the model itself.'
+  +(f.by_class.no_tower?' "No telecom tower" fixes are not used for fault training.':'')
+  +(tower<5?' Training needs at least 5 tower photos ('+tower+' so far).':'')
+  +'<div style="margin-top:8px"><button type="button" id="tfix"'+(tower?'':' disabled')+'>Train now from my fixes</button></div></div>'}
 function bindForm(){$('tf').value=T.folder;
+ if($('tfix'))$('tfix').onclick=()=>{T.folder=P.fixes.folder;$('tf').value=T.folder;scan()};
  $('tf').oninput=()=>{T.folder=$('tf').value.trim().replace(/^"|"$/g,'');clearTimeout(T.t);T.t=setTimeout(scan,500)};
  $('tbrowse').onclick=()=>openPicker(T.folder);
  $('tbase').onchange=e=>{T.include_base=e.target.checked;est()};
