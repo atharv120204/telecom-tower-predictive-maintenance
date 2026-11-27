@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>Telecom Tower Fault Detection - Sandbox</title>
+<!-- Tailwind CSS CDN with plugins -->
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            minfy: {
+              blue: '#1C55BB',
+              yellow: '#FFD403',
+            },
+            severity: {
+              urgent: '#DC2626',
+              attention: '#D97706',
+              clean: '#16A34A',
+              notower: '#6B7280',
+            }
+          }
+        }
+      }
+    }
+  </script>
+<style data-purpose="base-styling">
+    body {
+      background-color: #F8FAFC;
+      color: #0F172A;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+<style data-purpose="custom-decorations">
+    /* Subtle custom corner ticks and bounding box handles */
+    .bbox-handle {
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      background-color: #FFD403;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col antialiased selection:bg-blue-100 selection:text-blue-900">
+<!-- BEGIN: TopBar -->
+<header class="bg-white border-b border-slate-200 sticky top-0 z-30" data-purpose="top-navigation-bar">
+<div class="max-w-[1360px] mx-auto px-6 h-14 flex items-center justify-between">
+<!-- Brand & Product Title -->
+<div class="flex items-center space-x-3.5">
+<!-- Minfy Logo Symbol -->
+<div class="flex items-center space-x-2" data-purpose="minfy-brand-mark">
+<div class="relative w-5 h-5 bg-[#1C55BB] rounded-[3px] flex-shrink-0">
+<span class="absolute top-0 right-0 w-[6px] h-[6px] bg-[#FFD403]"></span>
+</div>
+<span class="font-bold text-lg text-[#1C55BB] tracking-tight leading-none">minfy</span>
+</div>
+<!-- Vertical Divider -->
+<div aria-hidden="true" class="h-4 w-[1px] bg-slate-200"></div>
+<!-- Product Name -->
+<span class="text-slate-800 text-sm font-semibold tracking-tight">Telecom Tower Fault Detection</span>
+</div>
+<!-- Controls & User Context -->
+<div class="flex items-center space-x-4">
+<!-- Status Indicator Pill -->
+<div class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200" data-purpose="system-model-status">
+<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5"></span>
+          Model ready
+        </div>
+<!-- Pipeline Navigation Link -->
+<a class="text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors" href="#pipeline">Pipeline</a>
+<!-- Deploy Button -->
+<button class="bg-[#1C55BB] hover:bg-[#164496] text-white text-xs font-medium px-3.5 py-1.5 rounded-[4px] shadow-sm transition-colors" data-purpose="deploy-trigger" type="button">
+          Deploy
+        </button>
+<div aria-hidden="true" class="h-4 w-[1px] bg-slate-200"></div>
+<!-- User Information -->
+<span class="text-xs font-medium text-slate-700" data-purpose="signed-in-user">atharv</span>
+<!-- Sign Out Button -->
+<button class="text-xs font-medium text-slate-500 hover:text-slate-800 border border-slate-200 hover:border-slate-300 rounded-[4px] px-2.5 py-1 transition-colors" type="button">
+          Sign out
+        </button>
+</div>
+</div>
+</header>
+<!-- END: TopBar -->
+<!-- BEGIN: MainContent -->
+<main class="max-w-[1360px] w-full mx-auto px-6 py-8 flex-1 space-y-9">
+<!-- BEGIN: PageHeaderAndMetrics -->
+<section class="space-y-5" data-purpose="page-overview">
+<div class="space-y-1">
+<h1 class="text-2xl font-bold tracking-tight text-slate-900">Telecom tower fault check</h1>
+<p class="text-sm text-slate-500 max-w-4xl leading-relaxed">
+          Each photo is first checked for a telecom tower, then the model looks for faults and says what it sees. Runs on this computer; photos are not sent anywhere.
+        </p>
+</div>
+<!-- Stat Cards Grid -->
+<div class="grid grid-cols-4 gap-4" data-purpose="metrics-summary">
+<!-- Card 1 -->
+<div class="bg-white border border-slate-200 rounded-md p-3.5 shadow-sm">
+<div class="text-xs font-medium text-slate-500">Tower check accuracy</div>
+<div class="text-xl font-semibold text-slate-900 mt-1">95%</div>
+</div>
+<!-- Card 2 -->
+<div class="bg-white border border-slate-200 rounded-md p-3.5 shadow-sm">
+<div class="text-xs font-medium text-slate-500">Fault accuracy</div>
+<div class="text-xl font-semibold text-slate-900 mt-1">96%</div>
+</div>
+<!-- Card 3 -->
+<div class="bg-white border border-slate-200 rounded-md p-3.5 shadow-sm">
+<div class="text-xs font-medium text-slate-500">Model version</div>
+<div class="text-base font-semibold text-slate-900 mt-1">v1 (fine-tuned 18 Nov)</div>
+</div>
+<!-- Card 4 -->
+<div class="bg-white border border-slate-200 rounded-md p-3.5 shadow-sm">
+<div class="text-xs font-medium text-slate-500">Photos checked today</div>
+<div class="text-xl font-semibold text-slate-900 mt-1">128</div>
+</div>
+</div>
+</section>
+<!-- END: PageHeaderAndMetrics -->
+<!-- BEGIN: DeploymentsSection -->
+<section class="space-y-3" data-purpose="deployments-monitoring">
+<div class="flex items-center space-x-2.5">
+<h2 class="text-base font-semibold text-slate-900">Deployments</h2>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-600 border border-slate-200">2 active</span>
+</div>
+<!-- Deployments Container -->
+<div class="bg-white border border-slate-200 rounded-md shadow-sm divide-y divide-slate-100">
+<!-- Deployment Row 1 -->
+<div class="p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+<div class="space-y-1.5">
+<div class="flex items-center space-x-3">
+<span class="font-mono text-xs bg-slate-50 border border-slate-200 px-2 py-0.5 rounded text-slate-800 font-medium">D:\Inspections\Pune North</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">Running</span>
+<span class="text-xs text-slate-500">Every hour</span>
+<span class="text-xs text-slate-400">•</span>
+<span class="text-xs text-slate-500">Last run 12 mins ago</span>
+</div>
+<!-- Results Chips -->
+<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-50 text-red-700 border border-red-200">3 urgent</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">5 need attention</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">40 clean</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-50 text-slate-600 border border-slate-200">2 no tower</span>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="flex items-center space-x-2 flex-shrink-0">
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Run now</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Pause</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Open output folder</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Open latest report</button>
+<button class="text-xs text-red-600 hover:text-red-700 border border-slate-200 hover:border-red-200 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Delete</button>
+</div>
+</div>
+<!-- Deployment Row 2 -->
+<div class="p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+<div class="space-y-1.5">
+<div class="flex items-center space-x-3">
+<span class="font-mono text-xs bg-slate-50 border border-slate-200 px-2 py-0.5 rounded text-slate-800 font-medium">D:\Inspections\Mumbai West Mast</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-100 text-slate-700 border border-slate-200">Completed</span>
+<span class="text-xs text-slate-500">Run once - Completed</span>
+<span class="text-xs text-slate-400">•</span>
+<span class="text-xs text-slate-500">Last run 2 hours ago</span>
+</div>
+<!-- Results Chips -->
+<div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-50 text-slate-500 border border-slate-200">0 urgent</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-50 text-amber-700 border border-amber-200">2 need attention</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">18 clean</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-slate-50 text-slate-600 border border-slate-200">1 no tower</span>
+</div>
+</div>
+<!-- Action Buttons -->
+<div class="flex items-center space-x-2 flex-shrink-0">
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Run now</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Open output folder</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Open latest report</button>
+<button class="text-xs text-red-600 hover:text-red-700 border border-slate-200 hover:border-red-200 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Delete</button>
+</div>
+</div>
+</div>
+</section>
+<!-- END: DeploymentsSection -->
+<!-- BEGIN: SandboxSection -->
+<section class="space-y-4" data-purpose="sandbox-manual-testing">
+<div>
+<h2 class="text-base font-semibold text-slate-900">Sandbox</h2>
+<p class="text-xs text-slate-500 mt-0.5">Add one or more tower photos and see what the model finds.</p>
+</div>
+<!-- Drag & Drop Upload Zone -->
+<div class="border-2 border-dashed border-slate-300 hover:border-slate-400 bg-white rounded-lg p-7 text-center transition-colors cursor-pointer" data-purpose="dropzone">
+<p class="text-sm font-medium text-slate-700">Choose images or drag and drop them here - JPG, PNG, WebP</p>
+</div>
+<!-- Results Subheader -->
+<div class="flex items-center justify-between pt-2">
+<h3 class="text-sm font-semibold text-slate-800">3 photos checked</h3>
+<button class="text-xs text-slate-500 hover:text-slate-800 font-medium transition-colors" type="button">Clear results</button>
+</div>
+<!-- BEGIN: ResultCardsList -->
+<div class="space-y-4" data-purpose="inspection-results-list">
+<!-- CARD 1: Structural Failure -->
+<article class="bg-white border border-slate-200 rounded-md p-4 shadow-sm flex flex-col md:flex-row gap-5" data-purpose="result-card-1">
+<!-- Left: Photo Thumbnail with Bounding Box -->
+<div class="relative w-full md:w-[320px] h-[240px] flex-shrink-0 bg-slate-100 rounded overflow-hidden group">
+<img alt="A realistic drone inspection photo of a steel lattice telecom tower with structural damage and bent steel beams at the top against a clear daytime sky. Professional inspection quality." class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida/ALJJyrA0H7Iuiz3Vz4C1ybAlEcqD2xNYsKF4IY956VGTsU52UYGvgk_oVtiaYP-AjupveHa1StQAnWfjyB2AdzNMkAto1DFcI7qkvY-dX5BSi5zkyuqBGveLcHSBGbryt0orKnnbQF3mJyiwVcV8zAj52jTWbb7IBWdtAEA_gPzt79LITlUbfb3jqshvkcW-XbkWrhhyvQzgVYyKdV0a5N5Af0uqswAmDqjZjDxRCVVjw1g"/>
+<!-- Minfy Yellow Bounding Box highlighting bent upper steel structure -->
+<div class="absolute border-2 border-[#FFD403] rounded-sm pointer-events-none" style="top: 24%; left: 24%; width: 48%; height: 38%;">
+<!-- Corner Ticks -->
+<span class="bbox-handle -top-[3px] -left-[3px]"></span>
+<span class="bbox-handle -top-[3px] -right-[3px]"></span>
+<span class="bbox-handle -bottom-[3px] -left-[3px]"></span>
+<span class="bbox-handle -bottom-[3px] -right-[3px]"></span>
+<!-- Box Label -->
+<span class="absolute -top-5 left-0 bg-[#FFD403] text-slate-900 text-[10px] font-bold px-1 py-0.5 rounded-t leading-none">Fault area</span>
+</div>
+<!-- View hint button -->
+<button class="absolute bottom-2 right-2 bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-medium px-2 py-1 rounded transition-opacity opacity-90 hover:opacity-100" type="button">
+              View
+            </button>
+</div>
+<!-- Right: Verdict and Detailed Analysis -->
+<div class="flex-1 flex flex-col justify-between space-y-3">
+<div>
+<div class="flex items-center justify-between">
+<span class="font-mono text-xs text-slate-500 font-medium">DJI_0419_lattice_top.jpg</span>
+</div>
+<!-- Verdict Headline -->
+<div class="mt-1 flex items-baseline space-x-2">
+<span class="text-lg font-bold text-[#DC2626]">Structural failure 94%</span>
+</div>
+<!-- Tower Found Confirmed -->
+<div class="flex items-center space-x-1.5 mt-1 text-xs text-slate-600 font-medium">
+<svg class="w-3.5 h-3.5 text-[#16A34A]" fill="none" stroke="currentColor" stroke-width="2" viewbox="0 0 24 24">
+<path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span>Telecom tower found (100%)</span>
+</div>
+<!-- Tinted Callout Box -->
+<div class="mt-2.5 p-2.5 bg-slate-50 border border-slate-200/80 rounded text-xs text-slate-700 leading-normal">
+<span class="font-semibold text-slate-900">What the model sees:</span> Aerial view of a lattice tower whose top section is crumpled and bent over.
+              </div>
+<!-- Fault type description -->
+<p class="text-xs text-slate-600 mt-2 font-normal">
+                Structural beam buckling and severe deformation at upper mast platform.
+              </p>
+<!-- Compact Horizontal Bar Chart -->
+<div class="mt-3.5 space-y-1.5 max-w-xl" data-purpose="class-confidence-bars">
+<!-- Clean: 1% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Clean</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 1%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">1%</span>
+</div>
+<!-- Coating peeling: 2% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Coating peeling</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 2%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">2%</span>
+</div>
+<!-- Rust / corrosion: 3% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Rust / corrosion</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 3%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">3%</span>
+</div>
+<!-- Fire: 0% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Fire</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 0%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">0%</span>
+</div>
+<!-- Structural failure: 94% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-900 font-semibold">Structural failure</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-[#DC2626] h-full rounded-full" style="width: 94%"></div>
+</div>
+<span class="w-8 text-right text-[#DC2626] font-mono font-semibold text-[11px]">94%</span>
+</div>
+</div>
+</div>
+<!-- Footer of Card: Note and Actions -->
+<div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+<span class="text-xs text-slate-500 italic">Fault area outlined on the photo</span>
+<div class="flex items-center space-x-2">
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong? Fix it</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong spot? Draw it</button>
+</div>
+</div>
+</div>
+</article>
+<!-- CARD 2: Rust / Corrosion (Corrected by user) -->
+<article class="bg-white border border-slate-200 rounded-md p-4 shadow-sm flex flex-col md:flex-row gap-5" data-purpose="result-card-2">
+<!-- Left: Photo Thumbnail with Bounding Box -->
+<div class="relative w-full md:w-[320px] h-[240px] flex-shrink-0 bg-slate-100 rounded overflow-hidden group">
+<img alt="A realistic drone inspection photo of an industrial telecom lattice tower showing noticeable orange rust and corrosion on the steel cross members and antenna mountings. Professional inspection quality." class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida/ALJJyrA6SmGKKTmPE7iNHv2tDNRthIfYHFCeITREI442rKA0_u4yO03Fpbae2WOzDoNPLuvQhPsR0-y6Lw2SgME5AX2ZFIG0hJQeq4WzSbdwgQqKLrMxo-02ETWKg-UaHcenEP8YKGmZUuARFmHLmc_KjYZBxhCtrT4YuGHcPWME_K10KxfcSCsLrDrSGORP1LujIMtbzXYBYoZsApMRRHU0_uZY56ErMmiwnj42P3JTfJ6f"/>
+<!-- Minfy Yellow Bounding Box highlighting joint corrosion -->
+<div class="absolute border-2 border-[#FFD403] rounded-sm pointer-events-none" style="top: 31%; left: 34%; width: 54%; height: 32%;">
+<!-- Corner Ticks -->
+<span class="bbox-handle -top-[3px] -left-[3px]"></span>
+<span class="bbox-handle -top-[3px] -right-[3px]"></span>
+<span class="bbox-handle -bottom-[3px] -left-[3px]"></span>
+<span class="bbox-handle -bottom-[3px] -right-[3px]"></span>
+<!-- Box Label -->
+<span class="absolute -top-5 left-0 bg-[#FFD403] text-slate-900 text-[10px] font-bold px-1 py-0.5 rounded-t leading-none">Fault area</span>
+</div>
+<!-- View hint button -->
+<button class="absolute bottom-2 right-2 bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-medium px-2 py-1 rounded transition-opacity opacity-90 hover:opacity-100" type="button">
+              View
+            </button>
+</div>
+<!-- Right: Verdict and Detailed Analysis -->
+<div class="flex-1 flex flex-col justify-between space-y-3">
+<div>
+<div class="flex items-center justify-between">
+<span class="font-mono text-xs text-slate-500 font-medium">IMG_20231118_joint_corrosion.jpg</span>
+</div>
+<!-- Verdict Headline with Your fix chip -->
+<div class="mt-1 flex items-center space-x-2.5">
+<span class="text-lg font-bold text-[#D97706]">Rust / corrosion 88%</span>
+<span class="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-50 text-[#1C55BB] border border-blue-200">Your fix</span>
+</div>
+<!-- Tower Found Confirmed -->
+<div class="flex items-center space-x-1.5 mt-1 text-xs text-slate-600 font-medium">
+<svg class="w-3.5 h-3.5 text-[#16A34A]" fill="none" stroke="currentColor" stroke-width="2" viewbox="0 0 24 24">
+<path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span>Telecom tower found (100%)</span>
+</div>
+<!-- User Correction Alert Box -->
+<div class="mt-2 text-xs text-[#1C55BB] bg-blue-50/60 border border-blue-100 rounded px-2.5 py-1 font-medium">
+                You corrected this photo (the model said Clean 81%).
+              </div>
+<!-- Tinted Callout Box -->
+<div class="mt-2 p-2.5 bg-slate-50 border border-slate-200/80 rounded text-xs text-slate-700 leading-normal">
+<span class="font-semibold text-slate-900">What the model sees:</span> Significant surface rust and oxidation along steel junction plate and mounting hardware.
+              </div>
+<!-- Fault type description -->
+<p class="text-xs text-slate-600 mt-2 font-normal">
+                Corrosive oxidation degrading structural fasteners and cross-member joints.
+              </p>
+<!-- Compact Horizontal Bar Chart -->
+<div class="mt-3.5 space-y-1.5 max-w-xl" data-purpose="class-confidence-bars">
+<!-- Clean: 81% (Faded) -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-400">Clean</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 81%"></div>
+</div>
+<span class="w-8 text-right text-slate-400 font-mono text-[11px]">81%</span>
+</div>
+<!-- Coating peeling: 4% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Coating peeling</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 4%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">4%</span>
+</div>
+<!-- Rust / corrosion: 88% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-900 font-semibold">Rust / corrosion</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-[#D97706] h-full rounded-full" style="width: 88%"></div>
+</div>
+<span class="w-8 text-right text-[#D97706] font-mono font-semibold text-[11px]">88%</span>
+</div>
+<!-- Fire: 0% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Fire</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 0%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">0%</span>
+</div>
+<!-- Structural failure: 2% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Structural failure</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 2%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">2%</span>
+</div>
+</div>
+</div>
+<!-- Footer of Card: Note and Actions -->
+<div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+<span class="text-xs text-slate-500 italic">Fault area outlined on the photo</span>
+<div class="flex items-center space-x-2">
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong? Fix it</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong spot? Draw it</button>
+</div>
+</div>
+</div>
+</article>
+<!-- CARD 3: Clean -->
+<article class="bg-white border border-slate-200 rounded-md p-4 shadow-sm flex flex-col md:flex-row gap-5" data-purpose="result-card-3">
+<!-- Left: Photo Thumbnail (No bounding box) -->
+<div class="relative w-full md:w-[320px] h-[240px] flex-shrink-0 bg-slate-100 rounded overflow-hidden group">
+<img alt="A realistic clean telecom monopole tower with cellular antenna arrays against a blue sky, well maintained, no damage, professional site photo." class="w-full h-full object-cover" src="https://lh3.googleusercontent.com/aida/ALJJyrDBYQ0fETx8E7ajxlwMCSbe7kqaNmRyo5BFPds0sZPBdf6Tj7O_a34aQddikASkqQwjGxPGK3vJcSnBlISpvSj7chut8bevggWzqf6_i-a3u0XAb4TMP4o58Pt_DdTnOyT8krvXVKE7ssDcbncbgqywK2Pwn8mPxnfVha0ucz5BOpHs_17OCraxNarGmB3XsakjDHpX9EhAvaAZxCwFY1SqYZKOFBA0z-uiSSfwKok"/>
+<!-- View hint button -->
+<button class="absolute bottom-2 right-2 bg-slate-900/75 hover:bg-slate-900 text-white text-[11px] font-medium px-2 py-1 rounded transition-opacity opacity-90 hover:opacity-100" type="button">
+              View
+            </button>
+</div>
+<!-- Right: Verdict and Detailed Analysis -->
+<div class="flex-1 flex flex-col justify-between space-y-3">
+<div>
+<div class="flex items-center justify-between">
+<span class="font-mono text-xs text-slate-500 font-medium">Site_882_monopole_clear.jpg</span>
+</div>
+<!-- Verdict Headline -->
+<div class="mt-1 flex items-baseline space-x-2">
+<span class="text-lg font-bold text-[#16A34A]">Clean 97%</span>
+</div>
+<!-- Tower Found Confirmed -->
+<div class="flex items-center space-x-1.5 mt-1 text-xs text-slate-600 font-medium">
+<svg class="w-3.5 h-3.5 text-[#16A34A]" fill="none" stroke="currentColor" stroke-width="2" viewbox="0 0 24 24">
+<path d="M5 13l4 4L19 7" stroke-linecap="round" stroke-linejoin="round"></path>
+</svg>
+<span>Telecom tower found (100%)</span>
+</div>
+<!-- Tinted Callout Box -->
+<div class="mt-2.5 p-2.5 bg-slate-50 border border-slate-200/80 rounded text-xs text-slate-700 leading-normal">
+<span class="font-semibold text-slate-900">What the model sees:</span> Well-maintained cellular monopole tower with antennas intact and no visible degradation.
+              </div>
+<!-- Fault type description -->
+<p class="text-xs text-slate-600 mt-2 font-normal">
+                No structural damage, rust, or coating faults detected across structure.
+              </p>
+<!-- Compact Horizontal Bar Chart -->
+<div class="mt-3.5 space-y-1.5 max-w-xl" data-purpose="class-confidence-bars">
+<!-- Clean: 97% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-900 font-semibold">Clean</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-[#16A34A] h-full rounded-full" style="width: 97%"></div>
+</div>
+<span class="w-8 text-right text-[#16A34A] font-mono font-semibold text-[11px]">97%</span>
+</div>
+<!-- Coating peeling: 1% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Coating peeling</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 1%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">1%</span>
+</div>
+<!-- Rust / corrosion: 1% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Rust / corrosion</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 1%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">1%</span>
+</div>
+<!-- Fire: 0% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Fire</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 0%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">0%</span>
+</div>
+<!-- Structural failure: 1% -->
+<div class="flex items-center text-xs">
+<span class="w-28 text-slate-500">Structural failure</span>
+<div class="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden mr-2">
+<div class="bg-slate-300 h-full rounded-full" style="width: 1%"></div>
+</div>
+<span class="w-8 text-right text-slate-500 font-mono text-[11px]">1%</span>
+</div>
+</div>
+</div>
+<!-- Footer of Card: Note and Actions -->
+<div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+<span class="text-xs text-slate-500 italic">No faults detected</span>
+<div class="flex items-center space-x-2">
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong? Fix it</button>
+<button class="text-xs text-slate-700 hover:text-slate-900 border border-slate-200 hover:border-slate-300 rounded px-2.5 py-1 bg-white font-medium transition-colors" type="button">Wrong spot? Draw it</button>
+</div>
+</div>
+</div>
+</article>
+</div>
+<!-- END: ResultCardsList -->
+</section>
+<!-- END: SandboxSection -->
+</main>
+<!-- END: MainContent -->
+</body></html>

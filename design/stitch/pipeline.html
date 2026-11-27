@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Pipeline - Telecom Tower Fault Detection</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            minfy: {
+              blue: '#1C55BB',
+              yellow: '#FFD403',
+              dark: '#0f172a'
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #0f172a;
+      background-color: #f8fafc;
+      -webkit-font-smoothing: antialiased;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+
+  <!-- TOP BAR -->
+  <header class="h-16 bg-white border-b border-slate-200 px-8 flex items-center justify-between sticky top-0 z-30">
+    <div class="flex items-center space-x-6">
+      <!-- Minfy Logo (Single instance rule strictly observed) -->
+      <div class="flex items-center space-x-2.5">
+        <div class="relative w-6 h-6 bg-[#1C55BB] rounded-sm flex-shrink-0">
+          <div class="absolute top-0 right-0 w-2.5 h-2.5 bg-[#FFD403]"></div>
+        </div>
+        <span class="font-bold text-lg text-[#1C55BB] tracking-tight leading-none">minfy</span>
+      </div>
+
+      <div class="h-4 w-px bg-slate-200"></div>
+
+      <div class="text-sm font-semibold text-slate-800 tracking-tight">
+        Telecom Tower Fault Detection
+      </div>
+    </div>
+
+    <!-- Navigation & User Info -->
+    <div class="flex items-center space-x-6">
+      <a href="#" class="text-sm font-medium text-slate-600 hover:text-[#1C55BB] transition-colors">Sandbox</a>
+      <span class="text-sm font-medium text-slate-700">atharv</span>
+      <button class="text-sm font-medium text-slate-500 hover:text-slate-800 transition-colors">Sign out</button>
+    </div>
+  </header>
+
+  <!-- MAIN CONTAINER (1440px max width centered) -->
+  <main class="w-full max-w-[1440px] mx-auto px-8 py-8 space-y-8 flex-1">
+
+    <!-- PAGE HEADER -->
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight text-slate-900">Pipeline</h1>
+      <p class="text-sm text-slate-500 mt-1">Inspection pipeline stages, model architecture specifications, version history, and retraining operations.</p>
+    </div>
+
+    <!-- SECTION 1: "How a photo is checked" -->
+    <section class="space-y-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-base font-semibold text-slate-900 tracking-tight">How a photo is checked</h2>
+        <span class="text-xs font-medium text-slate-400">5-stage sequential verification</span>
+      </div>
+
+      <div class="grid grid-cols-5 gap-3.5 relative">
+        <!-- Step 1 -->
+        <div class="bg-white rounded-lg border border-slate-200 p-4 shadow-sm flex flex-col justify-between relative hover:border-slate-300 transition-colors">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#1C55BB] bg-blue-50 px-2 py-0.5 rounded">Step 1</span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-900 mb-1.5">Photo in</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              JPG, PNG, WebP from the Sandbox or a watched folder
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100 flex items-center text-[11px] text-slate-400 font-mono">
+            Input ingestion
+          </div>
+        </div>
+
+        <!-- Step 2 -->
+        <div class="bg-white rounded-lg border border-slate-200 p-4 shadow-sm flex flex-col justify-between relative hover:border-slate-300 transition-colors">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#1C55BB] bg-blue-50 px-2 py-0.5 rounded">Step 2</span>
+              <span class="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">95%</span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-900 mb-1.5">Tower check</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              Is there a telecom tower? 95% accurate; pylons and poles are turned away
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100 flex items-center text-[11px] text-slate-400 font-mono">
+            Structure filter
+          </div>
+        </div>
+
+        <!-- Step 3 -->
+        <div class="bg-white rounded-lg border border-slate-200 p-4 shadow-sm flex flex-col justify-between relative hover:border-slate-300 transition-colors">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#1C55BB] bg-blue-50 px-2 py-0.5 rounded">Step 3</span>
+              <span class="text-[11px] font-bold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded">96%</span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-900 mb-1.5">Fault model</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              Qwen3.5-9B fine-tuned, version v1, 96% accurate on unseen photos
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100 flex items-center text-[11px] text-slate-400 font-mono">
+            Multimodal classification
+          </div>
+        </div>
+
+        <!-- Step 4 -->
+        <div class="bg-white rounded-lg border border-slate-200 p-4 shadow-sm flex flex-col justify-between relative hover:border-slate-300 transition-colors">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#1C55BB] bg-blue-50 px-2 py-0.5 rounded">Step 4</span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-900 mb-1.5">Severity</h3>
+            <p class="text-xs text-slate-600 leading-relaxed space-y-1">
+              <span class="block"><span class="font-medium text-rose-600">Urgent:</span> fire, structural failure.</span>
+              <span class="block"><span class="font-medium text-amber-600">Attention:</span> rust, peeling</span>
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100 flex items-center text-[11px] text-slate-400 font-mono">
+            Priority routing
+          </div>
+        </div>
+
+        <!-- Step 5 -->
+        <div class="bg-white rounded-lg border border-slate-200 p-4 shadow-sm flex flex-col justify-between relative hover:border-slate-300 transition-colors">
+          <div>
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-[11px] font-bold uppercase tracking-wider text-[#1C55BB] bg-blue-50 px-2 py-0.5 rounded">Step 5</span>
+            </div>
+            <h3 class="text-sm font-semibold text-slate-900 mb-1.5">Output</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              verdict, reason, outline, report, alerts
+            </p>
+          </div>
+          <div class="mt-4 pt-3 border-t border-slate-100 flex items-center text-[11px] text-slate-400 font-mono">
+            Artifact generation
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 2 & SECTION 3 GRID -->
+    <div class="grid grid-cols-12 gap-8 items-start">
+
+      <!-- SECTION 2 "Model facts" (5 cols) -->
+      <div class="col-span-5 bg-white rounded-lg border border-slate-200 p-6 shadow-sm space-y-6">
+        <div class="border-b border-slate-100 pb-3 flex items-center justify-between">
+          <h2 class="text-base font-semibold text-slate-900 tracking-tight">Model facts</h2>
+          <span class="text-xs font-mono text-slate-400">v1 (active)</span>
+        </div>
+
+        <!-- Training Data Class Bars -->
+        <div class="space-y-3.5">
+          <div class="flex justify-between items-center text-xs font-medium text-slate-500 mb-1">
+            <span>Training data classes</span>
+            <span>525 total</span>
+          </div>
+
+          <!-- Clean: 210 -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <span class="font-medium text-slate-700 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+                Clean
+              </span>
+              <span class="font-mono text-slate-600">210</span>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div class="bg-emerald-500 h-2 rounded-full" style="width: 40%"></div>
+            </div>
+          </div>
+
+          <!-- Rust and corrosion: 112 -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <span class="font-medium text-slate-700 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                Rust and corrosion
+              </span>
+              <span class="font-mono text-slate-600">112</span>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div class="bg-amber-500 h-2 rounded-full" style="width: 21.3%"></div>
+            </div>
+          </div>
+
+          <!-- Structural failure: 88 -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <span class="font-medium text-slate-700 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-rose-600"></span>
+                Structural failure
+              </span>
+              <span class="font-mono text-slate-600">88</span>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div class="bg-rose-600 h-2 rounded-full" style="width: 16.7%"></div>
+            </div>
+          </div>
+
+          <!-- Fire: 79 -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <span class="font-medium text-slate-700 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-rose-600"></span>
+                Fire
+              </span>
+              <span class="font-mono text-slate-600">79</span>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div class="bg-rose-600 h-2 rounded-full" style="width: 15%"></div>
+            </div>
+          </div>
+
+          <!-- Coating peeling: 36 -->
+          <div class="space-y-1">
+            <div class="flex justify-between text-xs">
+              <span class="font-medium text-slate-700 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-amber-500"></span>
+                Coating peeling
+              </span>
+              <span class="font-mono text-slate-600">36</span>
+            </div>
+            <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+              <div class="bg-amber-500 h-2 rounded-full" style="width: 6.8%"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Specifications List -->
+        <div class="border-t border-slate-100 pt-4 space-y-2.5 text-xs">
+          <div class="flex justify-between py-1 border-b border-slate-50">
+            <span class="text-slate-500">Base model</span>
+            <span class="font-mono font-medium text-slate-800">Qwen3.5-9B 4-bit</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-slate-50">
+            <span class="text-slate-500">LoRA rank</span>
+            <span class="font-mono font-medium text-slate-800">16</span>
+          </div>
+          <div class="flex justify-between py-1 border-b border-slate-50">
+            <span class="text-slate-500">Training photos</span>
+            <span class="font-mono font-medium text-slate-800">525 training photos</span>
+          </div>
+          <div class="flex justify-between py-1">
+            <span class="text-slate-500">Trained</span>
+            <span class="font-mono font-medium text-slate-800">18 Nov 2026</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- SECTION 3 "Versions" (7 cols) -->
+      <div class="col-span-7 bg-white rounded-lg border border-slate-200 p-6 shadow-sm space-y-4">
+        <div class="border-b border-slate-100 pb-3 flex items-center justify-between">
+          <h2 class="text-base font-semibold text-slate-900 tracking-tight">Versions</h2>
+          <span class="text-xs text-slate-400">Model registry</span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-xs">
+            <thead>
+              <tr class="border-b border-slate-200 text-slate-500 font-medium">
+                <th class="py-2.5 px-3">Version</th>
+                <th class="py-2.5 px-3">Trained</th>
+                <th class="py-2.5 px-3">Photos</th>
+                <th class="py-2.5 px-3">Check score</th>
+                <th class="py-2.5 px-3">Status</th>
+                <th class="py-2.5 px-3 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              <!-- v1 row -->
+              <tr class="hover:bg-slate-50/60 transition-colors">
+                <td class="py-3.5 px-3 font-semibold text-slate-900">v1</td>
+                <td class="py-3.5 px-3 text-slate-600 font-mono">18 Nov</td>
+                <td class="py-3.5 px-3 text-slate-600 font-mono">525</td>
+                <td class="py-3.5 px-3 font-mono text-slate-800 font-medium">61 / 64 (95%)</td>
+                <td class="py-3.5 px-3">
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800">
+                    In use
+                  </span>
+                </td>
+                <td class="py-3.5 px-3 text-right text-slate-400 font-mono text-[11px]">
+                  Current
+                </td>
+              </tr>
+              <!-- v2 row -->
+              <tr class="hover:bg-slate-50/60 transition-colors">
+                <td class="py-3.5 px-3 font-semibold text-slate-900">v2</td>
+                <td class="py-3.5 px-3 text-slate-600 font-mono">24 Nov</td>
+                <td class="py-3.5 px-3 text-slate-600 font-mono">540</td>
+                <td class="py-3.5 px-3 font-mono text-slate-800 font-medium">63 / 64 (98%)</td>
+                <td class="py-3.5 px-3">
+                  <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
+                    Ready
+                  </span>
+                </td>
+                <td class="py-3.5 px-3 text-right">
+                  <button class="inline-flex items-center justify-center px-3 py-1.5 rounded text-xs font-semibold text-[#1C55BB] bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors">
+                    Use this version
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- SECTION 4: "Train a new version" + Side card "Training in progress" -->
+    <div class="grid grid-cols-12 gap-8 items-start">
+
+      <!-- Train a new version form (8 cols) -->
+      <section class="col-span-8 bg-white rounded-lg border border-slate-200 p-6 shadow-sm space-y-6">
+        <div class="border-b border-slate-100 pb-3">
+          <h2 class="text-base font-semibold text-slate-900 tracking-tight">Train a new version</h2>
+        </div>
+
+        <!-- Highlighted Fixes Note with Minfy Yellow Accent -->
+        <div class="p-4 bg-amber-50/70 border-l-4 border-[#FFD403] rounded-r-md flex items-center justify-between">
+          <div class="text-xs text-slate-800 font-medium">
+            7 fixes ready to train: 4 corrected photos and 3 fault areas you drew
+          </div>
+          <button class="px-3 py-1.5 bg-white border border-amber-300 text-slate-800 text-xs font-semibold rounded hover:bg-amber-100/50 shadow-sm transition-colors whitespace-nowrap ml-4">
+            Train now from my fixes
+          </button>
+        </div>
+
+        <!-- Training Folder input -->
+        <div class="space-y-2">
+          <label class="block text-xs font-medium text-slate-700">Training folder</label>
+          <div class="flex items-center space-x-2">
+            <input 
+              type="text" 
+              value="D:\Inspections\Training_Batch_Nov" 
+              class="flex-1 font-mono text-xs px-3 py-2 bg-slate-50 border border-slate-200 rounded text-slate-700 focus:outline-none focus:border-[#1C55BB] focus:bg-white"
+              readonly
+            >
+            <button class="px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors shadow-sm">
+              Browse...
+            </button>
+          </div>
+        </div>
+
+        <!-- Chips showing photos found per class -->
+        <div class="space-y-1.5">
+          <div class="text-xs text-slate-500 font-medium">Photos found per class:</div>
+          <div class="flex flex-wrap gap-2">
+            <span class="inline-flex items-center px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-slate-700 font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-rose-600 mr-1.5"></span>
+              Fire: 12
+            </span>
+            <span class="inline-flex items-center px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-slate-700 font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>
+              Rust and corrosion: 9
+            </span>
+            <span class="inline-flex items-center px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-slate-700 font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5"></span>
+              Clean: 20
+            </span>
+            <span class="inline-flex items-center px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-slate-700 font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-rose-600 mr-1.5"></span>
+              Structural failure: 6
+            </span>
+            <span class="inline-flex items-center px-2.5 py-1 rounded bg-slate-100 border border-slate-200 text-xs text-slate-700 font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-500 mr-1.5"></span>
+              Coating peeling: 4
+            </span>
+          </div>
+        </div>
+
+        <!-- Checkbox: Also train on original photos -->
+        <div class="flex items-center space-x-2 pt-1">
+          <input 
+            type="checkbox" 
+            id="orig_photos" 
+            checked 
+            class="w-4 h-4 rounded text-[#1C55BB] focus:ring-[#1C55BB] border-slate-300"
+          >
+          <label for="orig_photos" class="text-xs text-slate-700 font-medium cursor-pointer">
+            Also train on the original 525 photos (recommended)
+          </label>
+        </div>
+
+        <!-- Segmented control passes -->
+        <div class="space-y-1.5">
+          <label class="block text-xs font-medium text-slate-700">Training profile</label>
+          <div class="inline-flex p-1 bg-slate-100 border border-slate-200 rounded-lg">
+            <button class="px-3.5 py-1.5 bg-white text-slate-900 font-semibold text-xs rounded-md shadow-sm border border-slate-200/80">
+              Standard (2 passes, about 35 min)
+            </button>
+            <button class="px-3.5 py-1.5 text-slate-600 font-medium text-xs hover:text-slate-900 transition-colors">
+              Quick (1 pass, about 18 min)
+            </button>
+          </div>
+        </div>
+
+        <!-- Pausing note & Action button -->
+        <div class="pt-4 border-t border-slate-100 flex items-center justify-between">
+          <p class="text-xs text-slate-500 font-medium">
+            While it trains, the Sandbox and deployment checks pause.
+          </p>
+          <button class="px-5 py-2.5 bg-[#1C55BB] hover:bg-blue-700 text-white font-semibold text-xs rounded-md shadow transition-colors">
+            Start training
+          </button>
+        </div>
+      </section>
+
+      <!-- Training in progress Compact Card (4 cols) -->
+      <div class="col-span-4 bg-white rounded-lg border border-slate-200 p-5 shadow-sm space-y-4">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div class="flex items-center space-x-2">
+            <span class="relative flex h-2 w-2">
+              <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#1C55BB] opacity-75"></span>
+              <span class="relative inline-flex rounded-full h-2 w-2 bg-[#1C55BB]"></span>
+            </span>
+            <h3 class="text-xs font-semibold text-slate-900 tracking-tight">Training in progress</h3>
+          </div>
+          <span class="font-mono text-xs font-bold text-[#1C55BB]">42%</span>
+        </div>
+
+        <!-- Progress bar -->
+        <div class="space-y-1.5">
+          <div class="w-full bg-slate-100 h-2 rounded-full overflow-hidden">
+            <div class="bg-[#1C55BB] h-2 rounded-full transition-all duration-300" style="width: 42%"></div>
+          </div>
+          <div class="flex justify-between text-[11px] font-mono text-slate-500">
+            <span>Training: step 380 of 900</span>
+            <span>About 14 min left</span>
+          </div>
+        </div>
+
+        <!-- Status details & Cancel button -->
+        <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
+          <span class="text-[11px] text-slate-400 font-mono">Fine-tuning Qwen3.5-9B</span>
+          <button class="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded hover:bg-slate-50 transition-colors">
+            Cancel
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+  </main>
+
+</body>
+</html>
