@@ -253,11 +253,10 @@ BASE_CSS = r"""
 --ok:#15803d;--ok-dot:#16a34a;--ok-soft:#f0fdf4;--ok-line:#bbf7d0;--bad:#b91c1c;--bad-dot:#dc2626;--bad-soft:#fef2f2;--bad-line:#fecaca;
 --warn:#b45309;--warn-dot:#d97706;--warn-soft:#fffbeb;--warn-line:#fde68a;--grey-dot:#94a3b8;
 --radius:8px;--shadow:0 1px 2px rgba(15,23,42,.05);--shadow-lg:0 12px 32px rgba(15,23,42,.12);
---sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;--head:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"Cascadia Mono",Consolas,monospace}
-@media (prefers-color-scheme:dark){:root{--bg:#0b1120;--panel:#111827;--sunk:#1e293b;--text:#e2e8f0;--text2:#cbd5e1;--muted:#94a3b8;--line:#1f2a3c;--line2:#334155;
---accent:#7aa2f7;--accent-h:#93b4fa;--accent-soft:#16233f;--accent-line:#2b3f6b;
---ok:#4ade80;--ok-dot:#22c55e;--ok-soft:#0f2a1c;--ok-line:#14532d;--bad:#f87171;--bad-dot:#ef4444;--bad-soft:#2b1215;--bad-line:#7f1d1d;
---warn:#fbbf24;--warn-dot:#f59e0b;--warn-soft:#2a1f0b;--warn-line:#78350f;--grey-dot:#64748b;--shadow:none;--shadow-lg:0 12px 32px rgba(0,0,0,.45)}}
+--sans:"Inter","Segoe UI",system-ui,-apple-system,sans-serif;--head:"IBM Plex Sans","Segoe UI",system-ui,sans-serif;--mono:ui-monospace,"Cascadia Mono",Consolas,monospace;color-scheme:light}
+/* Theme: follows Windows unless the Light / Dark button picked one (saved in this browser, <html data-theme="light|dark">). */
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){/*DARK*/}}
+:root[data-theme=dark]{/*DARK*/}
 *{box-sizing:border-box}[hidden]{display:none!important}html,body{margin:0}
 body{background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
 h1,h2,h3,h4{font-family:var(--head);letter-spacing:-.01em;color:var(--text)}
@@ -266,13 +265,16 @@ button{font:inherit;font-size:13.5px;font-weight:500;cursor:pointer;border-radiu
 button:hover:not(:disabled){background:var(--sunk)}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 button.primary:hover:not(:disabled){background:var(--accent-h);border-color:var(--accent-h)}
-@media (prefers-color-scheme:dark){button.primary{color:#0b1120}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) button.primary{color:#0b1120}}:root[data-theme=dark] button.primary{color:#0b1120}
 button.outline{color:var(--accent);border-color:var(--accent-line)}button.outline:hover:not(:disabled){background:var(--accent-soft)}
 button:disabled{opacity:.55;cursor:progress}
 button.danger{color:var(--bad)}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,.drop:focus-within{outline:2px solid var(--accent);outline-offset:2px}
 .brand{display:flex;align-items:center;min-width:0}.brand img{height:24px;width:auto;display:block}
-@media (prefers-color-scheme:dark){.brand img{background:#fff;padding:4px 8px;border-radius:6px;box-sizing:content-box}}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .brand img{background:#fff;padding:4px 8px;border-radius:6px;box-sizing:content-box}}
+:root[data-theme=dark] .brand img{background:#fff;padding:4px 8px;border-radius:6px;box-sizing:content-box}
+.themebtn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}.themebtn svg{width:15px;height:15px;flex:none}
+@media (max-width:480px){.themebtn span{display:none}}
 .wordmark{font-weight:700;font-size:16px;letter-spacing:.01em;white-space:nowrap;color:var(--accent)}
 .muted{color:var(--muted)}.err{color:var(--bad)}
 /* top bar (Sandbox and Pipeline) */
@@ -304,12 +306,37 @@ a.btn:hover{color:var(--text);background:var(--sunk)}
 .toast.out{opacity:0}
 @media (max-width:820px){.top{height:auto;min-height:56px;padding:10px 16px;gap:10px;flex-wrap:wrap}.who,.top .sep{display:none}.top .prod{order:5;flex-basis:100%;font-size:13.5px}}
 @media (max-width:480px){.top .status{display:none}}
+/* Wide screens (2026-11-27): scale the page up so it fills the width instead of leaving wide empty sides. Text, boxes and
+   photos all grow together. Only the top bar, the page body and the sign-in block are scaled; pop-ups (photo viewer,
+   Deploy wizard, hover previews) are outside these and keep their normal size so their full-screen fitting still works. */
+.top,main,.wrap{zoom:var(--z,1)}
+@media (min-width:1440px){:root{--z:1.1}}
+@media (min-width:1600px){:root{--z:1.2}}
+@media (min-width:1900px){:root{--z:1.3}}
+@media (min-width:2200px){:root{--z:1.45}}
 """
+DARK_VARS = """--bg:#0b1120;--panel:#111827;--sunk:#1e293b;--text:#e2e8f0;--text2:#cbd5e1;--muted:#94a3b8;--line:#1f2a3c;--line2:#334155;
+--accent:#7aa2f7;--accent-h:#93b4fa;--accent-soft:#16233f;--accent-line:#2b3f6b;
+--ok:#4ade80;--ok-dot:#22c55e;--ok-soft:#0f2a1c;--ok-line:#14532d;--bad:#f87171;--bad-dot:#ef4444;--bad-soft:#2b1215;--bad-line:#7f1d1d;
+--warn:#fbbf24;--warn-dot:#f59e0b;--warn-soft:#2a1f0b;--warn-line:#78350f;--grey-dot:#64748b;--shadow:none;--shadow-lg:0 12px 32px rgba(0,0,0,.45);color-scheme:dark"""
+BASE_CSS = BASE_CSS.replace("/*DARK*/", DARK_VARS)
 LOGO_HTML = ('<span class="brand"><img src="/logo" alt="Minfy Technologies" '
              'onerror="this.hidden=true;this.nextElementSibling.hidden=false"><span class="wordmark" hidden>Minfy Technologies</span></span>')
+# Light / Dark switch. THEME_HEAD goes in <head> so the saved choice applies before the page paints; THEME_BTN is the button.
+THEME_HEAD = r"""<script>(function(){var d=document.documentElement,K="tf-theme",mq=matchMedia("(prefers-color-scheme: dark)");
+try{var s=localStorage.getItem(K);if(s==="light"||s==="dark")d.dataset.theme=s}catch(e){}
+function cur(){return d.dataset.theme||(mq.matches?"dark":"light")}
+var SUN='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+MOON='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+function paint(){var dk=cur()==="dark";document.querySelectorAll(".themebtn").forEach(function(b){
+b.innerHTML=(dk?SUN:MOON)+"<span>"+(dk?"Light":"Dark")+"</span>";var t="Switch to "+(dk?"light":"dark")+" theme";b.title=t;b.setAttribute("aria-label",t)})}
+window.toggleTheme=function(){var n=cur()==="dark"?"light":"dark";d.dataset.theme=n;try{localStorage.setItem(K,n)}catch(e){}paint()};
+document.addEventListener("DOMContentLoaded",paint);mq.addEventListener("change",paint)})()</script>"""
+THEME_BTN = '<button type="button" class="themebtn" onclick="toggleTheme()">Theme</button>'
 
 LOGIN_PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tower Fault Detection · Sign in</title><style>""" + BASE_CSS + r"""
+<title>Tower Fault Detection · Sign in</title>""" + THEME_HEAD + "<style>" + BASE_CSS + r"""
+.themefix{position:fixed;top:14px;right:14px;z-index:10}
 body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:40px 24px}
 .wrap{width:100%;max-width:1200px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,440px);gap:72px;align-items:center}
 .intro{position:relative}
@@ -340,7 +367,7 @@ input:hover{border-color:var(--line)}input:focus{background:var(--panel);border-
 button.primary{width:100%;padding:13px;margin-top:6px;font-size:15px;border-radius:6px}
 #msg{min-height:20px;font-size:13.5px;margin:12px 0 0;color:var(--bad)}
 @media (max-width:980px){body{align-items:flex-start}.wrap{grid-template-columns:1fr;gap:32px}.intro h1{font-size:32px}.box{max-width:480px;padding:28px 24px 24px}.tower-art{display:none}}
-</style></head><body><div class="wrap">
+</style></head><body>""" + THEME_BTN.replace('class="themebtn"', 'class="themebtn themefix"') + r"""<div class="wrap">
 <section class="intro">
  <svg class="tower-art" viewBox="0 0 200 300" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
   <circle cx="100" cy="14" r="7" fill="currentColor" stroke="none"/><path d="M100 20 L36 300 M100 20 L164 300 M70 110 H130 M58 170 H142 M44 240 H156 M70 110 L142 170 M130 110 L58 170 M58 170 L156 240 M142 170 L44 240 M44 240 L164 300 M156 240 L36 300"/>
@@ -384,7 +411,7 @@ _pct = lambda v: f"{round(v * 100)}%" if v is not None else "n/a"
 LOGIN_PAGE = LOGIN_PAGE.replace("__GATE__", _pct(MODEL["gate_acc"])).replace("__FAULT__", _pct(MODEL["fault_acc"]))
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sandbox · Tower Fault Detection</title><style>""" + BASE_CSS + r"""
+<title>Sandbox · Tower Fault Detection</title>""" + THEME_HEAD + "<style>" + BASE_CSS + r"""
 main{padding:32px 24px 72px;max-width:1240px;margin:0 auto}
 main>h2{font-size:26px;font-weight:700;margin:0 0 6px}
 .sub{color:var(--muted);margin:0 0 24px;font-size:14.5px;max-width:84ch}
@@ -508,7 +535,7 @@ dialog.lb[open]{display:flex;flex-direction:column}
 .busy .spin{width:28px;height:28px;border-width:3px;margin:0 0 6px;color:var(--accent)}.busy span{color:var(--muted);font-size:14px}
 button .spin{margin-right:8px}
 /* deploy wizard (Stitch "Deploy the model") */
-dialog.wiz{width:min(820px,calc(100vw - 24px));max-height:calc(100vh - 24px);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:var(--shadow-lg)}
+dialog.wiz{zoom:var(--z,1);width:min(820px,calc((100vw - 24px) / var(--z,1)));max-height:calc((100vh - 24px) / var(--z,1));padding:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:var(--shadow-lg)}
 dialog.wiz[open]{display:flex;flex-direction:column}
 dialog.wiz::backdrop{background:rgba(15,23,42,.45);backdrop-filter:blur(2px)}
 .whead{padding:20px 28px 0}
@@ -558,7 +585,7 @@ svg.ic{width:15px;height:15px;fill:var(--warn-dot);flex:none}
 .dep-grid{grid-template-columns:1fr}.bars{grid-template-columns:110px minmax(0,1fr) 40px}}
 </style></head><body>
 <header class="top">""" + LOGO_HTML + r"""<span class="sep" aria-hidden="true"></span><span class="prod">Telecom Tower Fault Detection</span><span class="spacer"></span>
- <span class="status" id="status"><span class="spin" aria-hidden="true"></span>Loading model...</span><a class="btn" href="/pipeline">Pipeline</a><button class="primary" id="deploy">Deploy</button><span class="who" id="who"></span><button id="logout">Sign out</button></header>
+ <span class="status" id="status"><span class="spin" aria-hidden="true"></span>Loading model...</span><a class="btn" href="/pipeline">Pipeline</a><button class="primary" id="deploy">Deploy</button>""" + THEME_BTN + r"""<span class="who" id="who"></span><button id="logout">Sign out</button></header>
 <main>
  <h2>Telecom tower fault check</h2>
  <p class="sub">Each photo is first checked for a telecom tower, then the model looks for faults (rust, peeling coating, fire,
@@ -1007,7 +1034,7 @@ async function depAct(id,act,b){if(act==='delete'&&!confirm('Delete this deploym
 init();loadDeps();
 </script></body></html>"""
 
-PIPE_PAGE = pipeline_page.page(BASE_CSS, LOGO_HTML)
+PIPE_PAGE = pipeline_page.page(BASE_CSS, LOGO_HTML, THEME_HEAD, THEME_BTN)
 LOCAL = ("127.0.0.1", "::1")
 
 

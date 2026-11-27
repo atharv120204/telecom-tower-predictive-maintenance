@@ -2,12 +2,13 @@
 new version from your own labelled photos. Served by app.py; data comes from /api/pipeline and /api/train/*."""
 
 
-def page(base_css, logo_html):
-    return PAGE.replace("/*BASE_CSS*/", base_css).replace("<!--LOGO-->", logo_html)
+def page(base_css, logo_html, theme_head="", theme_btn=""):
+    return (PAGE.replace("/*BASE_CSS*/", base_css).replace("<!--LOGO-->", logo_html)
+            .replace("<!--THEME_HEAD-->", theme_head).replace("<!--THEME_BTN-->", theme_btn))
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Pipeline · Tower Fault Detection</title><style>/*BASE_CSS*/
+<title>Pipeline · Tower Fault Detection</title><!--THEME_HEAD--><style>/*BASE_CSS*/
 a.btn{padding:6px 12px;font-size:13px}
 main{padding:32px 24px 80px;max-width:1240px;margin:0 auto}
 h1{font-size:28px;font-weight:700;margin:0 0 6px}h2{font-size:18px;font-weight:600;margin:0 0 4px}
@@ -97,7 +98,7 @@ svg.ic{width:15px;height:15px;fill:var(--warn-dot);flex:none}
 @media (max-width:560px){.flow{grid-template-columns:1fr}.opts{display:grid;grid-template-columns:1fr}}
 </style></head><body>
 <header class="top"><!--LOGO--><span class="sep" aria-hidden="true"></span><span class="prod">Telecom Tower Fault Detection</span><span class="spacer"></span>
- <a class="btn" href="/">Sandbox</a><span class="who" id="who"></span><button id="logout">Sign out</button></header>
+ <a class="btn" href="/">Sandbox</a><!--THEME_BTN--><span class="who" id="who"></span><button id="logout">Sign out</button></header>
 <main>
  <h1>Pipeline</h1>
  <p class="sub">How every photo is checked, in the Sandbox and in deployments, which model version is in use, and how to train a new version on your own photos.</p>
